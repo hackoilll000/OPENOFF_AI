@@ -14,9 +14,9 @@ LocalVault is an original Android application built by **Ayush Mondal** (age 14,
 ---
 
 ## 2. Official APK & Google Play Protect Notice
-- The official LocalVault APK is distributed directly from this repository inside the [`APK_Release/`](./APK_Release/) folder as **`APK_Release/LocalVault-v1.2.0.apk`**.
+- Official LocalVault source code lives in this repository, while personal installable APKs are built locally into your `APK_Release/` folder as **`APK_Release/LocalVault-v1.2.0.apk`** (excluded from GitHub via `.gitignore`).
 - Do not install unofficial "cracked" or repackaged APKs from unknown third-party sites — they may be tampered with.
-- Because `LocalVault-v1.2.0.apk` is sideloaded directly outside the Google Play Store, **Google Play Protect** may display a standard unknown-developer warning during installation. This does not indicate malware; LocalVault contains zero ads, zero trackers, and zero analytics.
+- Because locally built `LocalVault-v1.2.0.apk` packages are sideloaded directly outside the Google Play Store, **Google Play Protect** may display a standard unknown-developer warning during installation. This does not indicate malware; LocalVault contains zero ads, zero trackers, and zero analytics.
 
 ---
 

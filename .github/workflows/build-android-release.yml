@@ -1,4 +1,4 @@
-name: Build LocalVault Android Release
+name: LocalVault CI Checks
 
 on:
   push:
@@ -8,24 +8,15 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-android:
+  verify-source:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository with recursive submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
-
-      - name: Ensure unified llama.cpp source is present (with ggml + clip/mtmd)
-        run: |
-          if [ ! -f "app/src/main/cpp/llama.cpp/CMakeLists.txt" ]; then
-            echo "Cloning newest ggml-org/llama.cpp (master) into app/src/main/cpp/llama.cpp..."
-            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
-          fi
-          ls -la app/src/main/cpp/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -33,68 +24,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Android SDK, NDK r27, CMake & Ninja
+      - name: Install Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
       - name: Cache Gradle packages
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify CMake & Ninja availability
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
-          cmake --version
-          ninja --version
-
-      - name: Run JVM & Robolectric unit tests
+      - name: Run JVM & Robolectric unit tests (no APK artifact generated on GitHub)
         run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Build R8-Optimized APK with Unified llama.cpp (ggml + clip/mtmd)
-        run: ./gradlew :app:assembleDist -PenableNativeBuild=true -PenableMultimodal=true -PnativeAbis=arm64-v8a --stacktrace
-
-      - name: Verify unified native llama.cpp library is bundled & publish to APK_Release/
-        run: |
-          APK_PATH="app/build/outputs/apk/dist/app-dist.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: APK not found at $APK_PATH"
-            exit 1
-          fi
-          echo "Inspecting native libraries inside $APK_PATH..."
-          unzip -l "$APK_PATH" | grep "lib/" || true
-          unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libllama_latest.so" || { echo "FATAL: missing libllama_latest.so"; exit 1; }
-          MAJ=$(grep '^VERSION_MAJOR=' version.properties | cut -d= -f2 | tr -d '[:space:]')
-          MIN=$(grep '^VERSION_MINOR=' version.properties | cut -d= -f2 | tr -d '[:space:]')
-          PAT=$(grep '^VERSION_PATCH=' version.properties | cut -d= -f2 | tr -d '[:space:]')
-          APP_VER="${MAJ}.${MIN}.${PAT}"
-          mkdir -p APK_Release
-          OUT_APK="APK_Release/LocalVault-v${APP_VER}.apk"
-          cp -f "$APK_PATH" "$OUT_APK"
-          ls -lh "$OUT_APK"
-          sha256sum "$OUT_APK" | tee APK_Release/SHA256SUMS.txt
-
-      - name: Build Release APK (when signing secrets are configured)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            ./gradlew :app:assembleRelease --stacktrace
-            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/librnllama" || { echo "FATAL: missing arm64-v8a librnllama*.so"; exit 1; }
-          else
-            echo "Skipping signed release build (KEYSTORE_BASE64 secret not set). Debug APK already built & verified."
-          fi
-
-      - name: Upload LocalVault APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: localvault-android-apks
-          if-no-files-found: warn
-          path: |
-            APK_Release/LocalVault-v*.apk
-            APK_Release/SHA256SUMS.txt
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release.apk
-          retention-days: 14
