@@ -40,6 +40,14 @@ data class AppSettings(
     val pinnedSessionIds: Set<String> = emptySet(),
     val sessionDrafts: Map<String, String> = emptyMap(),
     val activeModelId: String? = null,
+    val activeTtsModelId: String? = null,
+    val activeSttModelId: String? = null,
+    val activeVisionModelId: String? = null,
+    val disableRamGuardrail: Boolean = false,
+    val executionMemoryPolicy: com.example.domain.model.ExecutionMemoryPolicy =
+        com.example.domain.model.ExecutionMemoryPolicy.MEMORY_SAVER,
+    val ttsAutoUnload: Boolean = true,
+    val lowRamAutoFallback: Boolean = true,
     val encryptedHfToken: String = "",
     val inferenceConfig: InferenceConfig = InferenceConfig(),
 ) {
@@ -85,6 +93,13 @@ class SettingsPreferences(private val context: Context) {
         val THINKING_MODE = booleanPreferencesKey("thinking_mode")
         val CHAT_TEMPLATE_OVERRIDE = stringPreferencesKey("chat_template_override")
         val FLASH_ATTENTION = booleanPreferencesKey("flash_attention")
+        val ACTIVE_TTS_MODEL_ID = stringPreferencesKey("active_tts_model_id")
+        val ACTIVE_STT_MODEL_ID = stringPreferencesKey("active_stt_model_id")
+        val ACTIVE_VISION_MODEL_ID = stringPreferencesKey("active_vision_model_id")
+        val DISABLE_RAM_GUARDRAIL = booleanPreferencesKey("disable_ram_guardrail")
+        val EXECUTION_MEMORY_POLICY = stringPreferencesKey("execution_memory_policy")
+        val TTS_AUTO_UNLOAD = booleanPreferencesKey("tts_auto_unload")
+        val LOW_RAM_AUTO_FALLBACK = booleanPreferencesKey("low_ram_auto_fallback")
     }
 
     val settingsFlow: Flow<AppSettings> = context.localVaultPrefs.data
@@ -151,6 +166,17 @@ class SettingsPreferences(private val context: Context) {
                 pinnedSessionIds = pinnedSet,
                 sessionDrafts = drafts,
                 activeModelId = p[Keys.ACTIVE_MODEL_ID],
+                activeTtsModelId = p[Keys.ACTIVE_TTS_MODEL_ID],
+                activeSttModelId = p[Keys.ACTIVE_STT_MODEL_ID],
+                activeVisionModelId = p[Keys.ACTIVE_VISION_MODEL_ID],
+                disableRamGuardrail = p[Keys.DISABLE_RAM_GUARDRAIL] ?: false,
+                executionMemoryPolicy = runCatching {
+                    com.example.domain.model.ExecutionMemoryPolicy.valueOf(
+                        p[Keys.EXECUTION_MEMORY_POLICY] ?: "MEMORY_SAVER",
+                    )
+                }.getOrDefault(com.example.domain.model.ExecutionMemoryPolicy.MEMORY_SAVER),
+                ttsAutoUnload = p[Keys.TTS_AUTO_UNLOAD] ?: true,
+                lowRamAutoFallback = p[Keys.LOW_RAM_AUTO_FALLBACK] ?: true,
                 encryptedHfToken = p[Keys.HF_TOKEN] ?: "",
                 inferenceConfig = InferenceConfig(
                     temperature = p[Keys.TEMPERATURE] ?: 0.7f,
@@ -245,6 +271,34 @@ class SettingsPreferences(private val context: Context) {
         context.localVaultPrefs.edit {
             if (id == null) it.remove(Keys.ACTIVE_MODEL_ID) else it[Keys.ACTIVE_MODEL_ID] = id
         }
+    }
+
+    suspend fun setActiveSlotModelId(slot: com.example.domain.model.ModelSlot, id: String?) {
+        val key = when (slot) {
+            com.example.domain.model.ModelSlot.CHAT_LLM -> Keys.ACTIVE_MODEL_ID
+            com.example.domain.model.ModelSlot.VOICE_TTS -> Keys.ACTIVE_TTS_MODEL_ID
+            com.example.domain.model.ModelSlot.SPEECH_STT -> Keys.ACTIVE_STT_MODEL_ID
+            com.example.domain.model.ModelSlot.VISION -> Keys.ACTIVE_VISION_MODEL_ID
+        }
+        context.localVaultPrefs.edit {
+            if (id == null) it.remove(key) else it[key] = id
+        }
+    }
+
+    suspend fun setDisableRamGuardrail(disabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.DISABLE_RAM_GUARDRAIL] = disabled }
+    }
+
+    suspend fun setExecutionMemoryPolicy(policy: com.example.domain.model.ExecutionMemoryPolicy) {
+        context.localVaultPrefs.edit { it[Keys.EXECUTION_MEMORY_POLICY] = policy.name }
+    }
+
+    suspend fun setTtsAutoUnload(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.TTS_AUTO_UNLOAD] = enabled }
+    }
+
+    suspend fun setLowRamAutoFallback(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.LOW_RAM_AUTO_FALLBACK] = enabled }
     }
 
     suspend fun saveHfToken(plainToken: String) {

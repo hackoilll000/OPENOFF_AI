@@ -8,8 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.audio.UiSoundEffects
 import com.example.core.audio.UiSoundEngine
 import com.example.core.diagnostics.LocalDiagnosticLogger
+import com.example.core.engines.EngineLoadOutcome
+import com.example.core.engines.EngineLoadRequest
+import com.example.core.engines.MultiModalEngineHub
 import com.example.core.feedback.FeedbackController
 import com.example.core.hardware.DeviceProfiler
+import com.example.core.hardware.MemoryPolicyManager
+import com.example.core.hardware.MmapTelemetryStatus
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.nativebridge.LlamaEngine
 import com.example.core.performance.UiPerformanceProfile
@@ -17,6 +22,10 @@ import com.example.core.nativebridge.LlamaMetrics
 import com.example.core.nativebridge.LlamaStreamCallback
 import com.example.core.nativebridge.NativeCapabilities
 import com.example.core.nativebridge.NativeEngineBridge
+import com.example.core.pipeline.PipelineExecutionMode
+import com.example.core.pipeline.PipelineManager
+import com.example.core.pipeline.PipelinePreset
+import com.example.core.pipeline.PipelineUiState
 import com.example.core.security.KeystoreManager
 import com.example.core.security.VaultNetworkLock
 import com.example.core.thermal.ThermalMonitor
@@ -26,6 +35,7 @@ import com.example.data.download.ModelDownloadManager
 import com.example.data.hub.GgufHeaderParser
 import com.example.data.hub.HubModelFile
 import com.example.data.hub.HuggingFaceRepository
+import com.example.data.hub.ModelMetadataParser
 import com.example.data.hub.ModelRegistryPairing
 import com.example.data.hub.RecommendedModelPreset
 import com.example.data.hub.RecommendedModels
@@ -42,15 +52,22 @@ import com.example.data.saf.SafModelImporter
 import com.example.domain.model.AppAppearanceConfig
 import com.example.domain.model.ChatTemplateFormat
 import com.example.domain.model.EnginePreference
+import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.DeviceTier
+import com.example.domain.model.ExecutionMemoryPolicy
 import com.example.domain.model.GgufMetadata
 import com.example.domain.model.GgufModelRole
 import com.example.domain.model.GraphicsMode
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.InferenceConfig
+import com.example.domain.model.ModalityData
 import com.example.domain.model.ModelArchEstimate
+import com.example.domain.model.ModelCategory
+import com.example.domain.model.ModelSlot
+import com.example.domain.model.MultiModelSlotSnapshot
 import com.example.domain.model.PowerMode
 import com.example.domain.model.RamGuardrailDecision
+import com.example.domain.model.SecondaryLoadAction
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThermalLevel
 import com.example.domain.model.WatchdogQuarantine
@@ -113,6 +130,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = LocalVaultDatabase.getInstance(context)
     private val repository = LocalVaultRepository(db.installedModelDao(), db.chatDao(), db.studioDao())
     private val safImporter = SafModelImporter(context)
+    private val engineHub = MultiModalEngineHub(context)
+    private val pipelineManager = PipelineManager(engineHub)
+
+    val slotSnapshot: StateFlow<MultiModelSlotSnapshot> = engineHub.slotSnapshot
+    val pipelineState: StateFlow<PipelineUiState> = pipelineManager.state
+    val pipelineLifecycleLog: StateFlow<List<String>> = pipelineManager.lifecycleLog
+    val mmapTelemetry: StateFlow<MmapTelemetryStatus> = MemoryPolicyManager.mmapTelemetry
 
     private var cachedToken: String = ""
     private val hfRepo = HuggingFaceRepository(tokenProvider = { cachedToken.ifBlank { null } })
@@ -121,14 +145,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         okHttpClient = hfRepo.downloadClient,
         tokenProvider = { cachedToken.ifBlank { null } },
         onCompleted = { task, file, meta ->
-            val preflight = withContext(Dispatchers.IO) {
-                GgufHeaderParser.inspectForSmartRoute(
+            val parsed = withContext(Dispatchers.IO) {
+                ModelMetadataParser.parse(
                     file = file,
+                    repoIdHint = task.repoId,
                     expectedSizeBytes = task.expectedSizeBytes,
-                    validateTensors = true,
                 )
             }
-            val effMeta = preflight.metadata ?: meta
+            val effMeta = parsed.ggufMetadata ?: meta
             val entity = InstalledModelEntity(
                 id = task.id,
                 repoId = task.repoId,
@@ -136,38 +160,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 fileName = task.fileName,
                 localPath = file.absolutePath,
                 sizeBytes = file.length(),
-                quantLabel = effMeta?.fileTypeLabel?.takeIf { it != "GGUF" } ?: task.quantLabel,
-                architecture = effMeta?.architecture ?: task.fileName.substringAfterLast('.', "model"),
-                contextLength = effMeta?.contextLength ?: 4096,
-                blockCount = effMeta?.blockCount ?: 28,
-                kvHeadCount = effMeta?.kvHeadCount ?: 4,
-                headCount = effMeta?.headCount ?: 32,
-                embeddingLength = effMeta?.embeddingLength ?: 2048,
-                chatTemplate = effMeta?.chatTemplate ?: "Auto / ChatML",
-                modality = when (preflight.role) {
-                    GgufModelRole.VISION_LANGUAGE_MODEL, GgufModelRole.VISION_PROJECTOR -> "Vision"
-                    GgufModelRole.EMBEDDING -> "Embedding"
-                    GgufModelRole.AUDIO_TTS -> "Audio"
-                    else -> inferModality(task.repoId, task.fileName)
-                },
-                modelRole = preflight.role.key,
+                quantLabel = parsed.quantLabel.takeIf { it.isNotBlank() } ?: task.quantLabel,
+                architecture = parsed.architecture,
+                contextLength = parsed.contextLength,
+                blockCount = parsed.blockCount,
+                kvHeadCount = parsed.kvHeadCount,
+                headCount = parsed.headCount,
+                embeddingLength = parsed.embeddingLength,
+                chatTemplate = parsed.chatTemplate,
+                modality = parsed.category.badgeLabel,
+                modelRole = parsed.role.key,
                 expectedSizeBytes = task.expectedSizeBytes,
-                isEmbeddingModel = preflight.isEmbedding,
+                isEmbeddingModel = parsed.isEmbedding,
+                modelCategory = parsed.category.name,
+                modelFormat = parsed.format.name,
+                engineType = parsed.engineType.name,
             )
             repository.upsertModel(entity)
             runAutoPairingPass(installedModels.value + entity)
             UiSoundEffects.playCompleteChime(context)
-            val compat = preflight.tensorCompat
             _toastMessage.value = when {
-                preflight.role == GgufModelRole.VISION_PROJECTOR ->
+                parsed.role == GgufModelRole.VISION_PROJECTOR ->
                     "Vision projector downloaded & auto-paired with matching VLM."
-                preflight.role == GgufModelRole.SPLIT_SHARD ->
+                parsed.role == GgufModelRole.SPLIT_SHARD ->
                     "Split GGUF shard saved. Download a single merged GGUF file to run."
-                preflight.role == GgufModelRole.EMBEDDING ->
+                parsed.category == ModelCategory.TEXT_EMBEDDINGS ->
                     "Embedding model ready (embeddings=true; chat disabled)."
-                compat != null && !compat.isCompatible ->
-                    "Downloaded ${entity.fileName}, but it uses an unsupported GGUF format. Tap Load for details."
-                else -> "Downloaded & ready: ${entity.fileName}"
+                else -> "Downloaded (${parsed.category.badgeLabel} · ${parsed.engineType.shortLabel}): ${entity.fileName}"
             }
             refreshHardwareProfile()
         },
@@ -263,6 +282,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastGuardrailDecision = MutableStateFlow<Pair<String, RamGuardrailDecision>?>(null)
     val lastGuardrailDecision: StateFlow<Pair<String, RamGuardrailDecision>?> = _lastGuardrailDecision.asStateFlow()
 
+    @Volatile
+    private var pendingOverrideModel: InstalledModelEntity? = null
+
     private val _isBenchmarking = MutableStateFlow(false)
     val isBenchmarking: StateFlow<Boolean> = _isBenchmarking.asStateFlow()
 
@@ -316,6 +338,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 FeedbackController.hapticsEnabled = s.hapticsEnabled
                 UiPerformanceProfile.evaluate(context, s.appearance.graphicsMode)
                 UiSoundEngine.configure(context, s.soundEnabled, s.soundVolume)
+                MemoryPolicyManager.setDisableRamGuardrail(s.disableRamGuardrail)
+                MemoryPolicyManager.setExecutionPolicy(s.executionMemoryPolicy)
+                refreshSlotStates(s, installedModels.value)
+            }
+        }
+        viewModelScope.launch {
+            installedModels.collect { list ->
+                refreshSlotStates(settings.value, list)
             }
         }
         viewModelScope.launch {
@@ -353,6 +383,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissGuardrailDialog() {
         _lastGuardrailDecision.value = null
+        pendingOverrideModel = null
+    }
+
+    fun confirmLoadAnyway() {
+        val target = pendingOverrideModel
+        _lastGuardrailDecision.value = null
+        pendingOverrideModel = null
+        if (target != null) {
+            loadModel(target, bypassGuardrail = true)
+        }
     }
 
     fun dismissNativeDiagnostic() {
@@ -375,8 +415,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshHardwareProfile() {
         viewModelScope.launch(Dispatchers.IO) {
-            _hardwareProfile.value = profiler.captureProfile()
+            val hw = profiler.captureProfile()
+            _hardwareProfile.value = hw
             _liveNativeMetrics.value = LlamaEngine.getMetrics()
+            val zramCredit = RamBudgetCalculator.computeZramCreditBytes(hw.swapTotalBytes, hw.tier)
+            val effectiveBudget = RamBudgetCalculator.computeEffectiveAvailableWithZram(
+                hw.availableRamBytes,
+                hw.swapTotalBytes,
+                hw.tier,
+            )
+            MemoryPolicyManager.updateMmapTelemetry(
+                useMmap = true,
+                estimatedResidentBytes = engineHub.slotSnapshot.value.totalActiveAiRamBytes,
+                zramCreditBytes = zramCredit,
+                effectiveBudgetBytes = effectiveBudget,
+            )
         }
     }
 
@@ -800,14 +853,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = "Importing local model…"
             val result = safImporter.importModel(uri)
             result.onSuccess { imported ->
-                val preflight = withContext(Dispatchers.IO) {
-                    GgufHeaderParser.inspectForSmartRoute(
+                val parsed = withContext(Dispatchers.IO) {
+                    ModelMetadataParser.parse(
                         file = imported.localFile,
+                        repoIdHint = "local-import",
                         expectedSizeBytes = 0L,
-                        validateTensors = true,
                     )
                 }
-                val meta = preflight.metadata ?: imported.metadata
                 val entity = InstalledModelEntity(
                     id = "local::${imported.localFile.name}",
                     repoId = "local-import",
@@ -815,36 +867,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     fileName = imported.displayName,
                     localPath = imported.localFile.absolutePath,
                     sizeBytes = imported.sizeBytes,
-                    quantLabel = imported.quantLabel,
-                    architecture = meta?.architecture ?: "local",
-                    contextLength = meta?.contextLength ?: 4096,
-                    blockCount = meta?.blockCount ?: 28,
-                    kvHeadCount = meta?.kvHeadCount ?: 4,
-                    headCount = meta?.headCount ?: 32,
-                    embeddingLength = meta?.embeddingLength ?: 2048,
-                    chatTemplate = meta?.chatTemplate ?: "Auto / ChatML",
-                    modality = when (preflight.role) {
-                        GgufModelRole.VISION_LANGUAGE_MODEL, GgufModelRole.VISION_PROJECTOR -> "Vision"
-                        GgufModelRole.EMBEDDING -> "Embedding"
-                        GgufModelRole.AUDIO_TTS -> "Audio"
-                        else -> inferModality("", imported.displayName)
-                    },
-                    modelRole = preflight.role.key,
-                    isEmbeddingModel = preflight.isEmbedding,
+                    quantLabel = parsed.quantLabel.ifBlank { imported.quantLabel },
+                    architecture = parsed.architecture,
+                    contextLength = parsed.contextLength,
+                    blockCount = parsed.blockCount,
+                    kvHeadCount = parsed.kvHeadCount,
+                    headCount = parsed.headCount,
+                    embeddingLength = parsed.embeddingLength,
+                    chatTemplate = parsed.chatTemplate,
+                    modality = parsed.category.badgeLabel,
+                    modelRole = parsed.role.key,
+                    isEmbeddingModel = parsed.isEmbedding,
+                    modelCategory = parsed.category.name,
+                    modelFormat = parsed.format.name,
+                    engineType = parsed.engineType.name,
                 )
                 repository.upsertModel(entity)
                 runAutoPairingPass(installedModels.value + entity)
-                val compat = preflight.tensorCompat
                 _toastMessage.value = when {
-                    preflight.role == GgufModelRole.VISION_PROJECTOR ->
+                    parsed.role == GgufModelRole.VISION_PROJECTOR ->
                         "Imported vision projector & checked VLM auto-pairing."
-                    preflight.role == GgufModelRole.EMBEDDING ->
+                    parsed.category == ModelCategory.TEXT_EMBEDDINGS ->
                         "Imported embedding model (chat disabled; embeddings=true)."
-                    preflight.role == GgufModelRole.SPLIT_SHARD ->
+                    parsed.role == GgufModelRole.SPLIT_SHARD ->
                         "Imported split shard — download a merged single-file GGUF."
-                    compat != null && !compat.isCompatible ->
-                        "Imported ${imported.displayName}, but its GGUF tensor type isn't supported yet."
-                    else -> "Imported ${imported.displayName}"
+                    else -> "Imported (${parsed.category.badgeLabel} · ${parsed.engineType.shortLabel}): ${imported.displayName}"
                 }
                 refreshHardwareProfile()
             }.onFailure { err ->
@@ -862,26 +909,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun evaluateModelFit(sizeBytes: Long, arch: ModelArchEstimate? = null): RamGuardrailDecision {
         val profile = _hardwareProfile.value
-        val cfg = settings.value.inferenceConfig
+        val s = settings.value
+        val cfg = s.inferenceConfig
         val effectiveArch = arch ?: RamBudgetCalculator.estimateArchitectureFromSize(sizeBytes)
-        return RamBudgetCalculator.evaluate(
+        return RamBudgetCalculator.evaluateWithPolicy(
             modelFileBytes = sizeBytes,
-            usableBudgetBytes = profile.usableBudgetBytes,
+            availableRamBytes = profile.availableRamBytes,
+            swapTotalBytes = profile.swapTotalBytes,
             tier = profile.tier,
             requestedCtx = cfg.nCtx,
             requestedKvType = cfg.kvCacheType,
             arch = effectiveArch,
             requestedGpuOffload = cfg.nGpuLayers > 0 && profile.hasVulkan,
+            useMmap = true,
+            disableGuardrail = s.disableRamGuardrail,
         )
     }
 
-    fun loadModel(model: InstalledModelEntity) {
+    fun loadModel(model: InstalledModelEntity, bypassGuardrail: Boolean = false) {
         viewModelScope.launch {
-            loadModelAwait(model)
+            loadModelAwait(model, bypassGuardrail)
         }
     }
 
-    private suspend fun loadModelAwait(model: InstalledModelEntity): Boolean {
+    private suspend fun loadModelAwait(model: InstalledModelEntity, bypassGuardrail: Boolean = false): Boolean {
+        val route = engineHub.classifyRoute(model)
+        val cat = engineHub.resolveCategory(model)
+        // Smart-route non-chat models (Diffusion, TTS, ASR, Detection, Depth, Upscaling, Music) into their dedicated engine slots!
+        if (cat != ModelCategory.TEXT_GENERATION &&
+            cat != ModelCategory.SUMMARIZATION &&
+            cat != ModelCategory.TEXT_EMBEDDINGS &&
+            cat != ModelCategory.VISION_VLM
+        ) {
+            return assignAndLoadSlotModel(route.targetSlot, model, bypassGuardrail)
+        }
+
         val freshProfile = withContext(Dispatchers.IO) { profiler.captureProfile() }
         _hardwareProfile.value = freshProfile
         val arch = ModelArchEstimate(
@@ -893,22 +955,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             defaultCtx = model.contextLength.coerceAtLeast(1024),
         )
         val decision = evaluateModelFit(model.sizeBytes, arch)
-        if (!decision.canLoad) {
-            _lastGuardrailDecision.value = model.fileName to decision
-            return false
-        }
-
-        val preflight = LlamaEngine.checkMemoryPreflight(context, model.sizeBytes)
-        if (!preflight.allowed) {
-            LocalDiagnosticLogger.logEvent(
-                context = context,
-                tag = "RAM_BLOCK",
-                message = preflight.warning ?: "Blocked by 60% free RAM safety limit",
-                modelFile = model.fileName,
-                nCtx = preflight.recommendedCtx,
-                backend = if (settings.value.useVulkanGpu) "Vulkan" else "CPU",
-            )
-            _toastMessage.value = preflight.warning ?: "Model exceeds 60% of free RAM."
+        if (!decision.canLoad && !bypassGuardrail && !settings.value.disableRamGuardrail) {
+            pendingOverrideModel = model
             _lastGuardrailDecision.value = model.fileName to decision
             return false
         }
@@ -1453,14 +1501,199 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { tts?.shutdown() }
     }
 
-    private fun inferModality(repoId: String, fileName: String): String {
-        val s = "$repoId $fileName".lowercase()
-        return when {
-            "whisper" in s -> "Audio"
-            "kokoro" in s || "piper" in s || "vits" in s -> "TTS"
-            "sd-" in s || "flux" in s || "sdxl" in s || "lcm" in s -> "Image"
-            "vl" in s || "vision" in s || "mmproj" in s -> "Vision"
-            else -> "LLM"
+    fun setDisableRamGuardrail(disabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setDisableRamGuardrail(disabled)
+            MemoryPolicyManager.setDisableRamGuardrail(disabled)
+            _toastMessage.value = if (disabled) {
+                "RAM Guardrail disabled — large models load directly with mmap."
+            } else {
+                "RAM Guardrail enabled — shows Cancel / Load Anyway warning on tight RAM."
+            }
         }
+    }
+
+    fun setExecutionMemoryPolicy(policy: ExecutionMemoryPolicy) {
+        viewModelScope.launch {
+            prefs.setExecutionMemoryPolicy(policy)
+            MemoryPolicyManager.setExecutionPolicy(policy)
+            _toastMessage.value = "Execution policy: ${policy.label}"
+        }
+    }
+
+    fun setTtsAutoUnload(enabled: Boolean) {
+        viewModelScope.launch { prefs.setTtsAutoUnload(enabled) }
+    }
+
+    fun setLowRamAutoFallback(enabled: Boolean) {
+        viewModelScope.launch { prefs.setLowRamAutoFallback(enabled) }
+    }
+
+    fun assignModelToSlot(slot: ModelSlot, model: InstalledModelEntity) {
+        viewModelScope.launch {
+            assignAndLoadSlotModel(slot, model, bypassGuardrail = settings.value.disableRamGuardrail)
+        }
+    }
+
+    private suspend fun assignAndLoadSlotModel(
+        slot: ModelSlot,
+        model: InstalledModelEntity,
+        bypassGuardrail: Boolean,
+    ): Boolean {
+        if (slot == ModelSlot.CHAT_LLM) {
+            val cat = engineHub.resolveCategory(model)
+            if (cat != ModelCategory.TEXT_GENERATION &&
+                cat != ModelCategory.SUMMARIZATION &&
+                cat != ModelCategory.TEXT_EMBEDDINGS &&
+                cat != ModelCategory.TRANSLATION &&
+                cat != ModelCategory.VISION_VLM
+            ) {
+                val trueRoute = engineHub.classifyRoute(model)
+                _toastMessage.value = "${trueRoute.diagnosticTitle}: routed to ${trueRoute.targetSlot.label} (${trueRoute.targetEngineLabel})"
+                return assignAndLoadSlotModel(trueRoute.targetSlot, model, bypassGuardrail)
+            }
+        }
+
+        prefs.setActiveSlotModelId(slot, model.id)
+        val profile = withContext(Dispatchers.IO) { profiler.captureProfile() }
+        _hardwareProfile.value = profile
+        val cat = engineHub.resolveCategory(model)
+        val decision = engineHub.evaluateConcurrentLoad(profile, slot, model)
+        if (decision.action == SecondaryLoadAction.UNLOAD_OTHER_SECONDARY_THEN_LOAD) {
+            decision.slotsToUnloadFirst.forEach { engineHub.unloadSlot(it, "Reclaiming RAM") }
+        } else if (decision.action == SecondaryLoadAction.USE_LOW_RAM_FALLBACK && !bypassGuardrail) {
+            engineHub.syncSlotState(
+                slot = slot,
+                model = model,
+                residency = EngineResidencyState.UNLOADED_LOW_RAM,
+                note = "Kept on disk (Low-RAM Protection)",
+                routingNotice = decision.reason,
+                safeBudgetBytes = profile.usableBudgetBytes,
+            )
+            _toastMessage.value = "${model.displayName} assigned to ${slot.label} (Lazy Disk mode to protect Chat RAM)"
+            return true
+        }
+
+        val engine = engineHub.engineFor(model)
+        val fit = evaluateModelFit(model.sizeBytes, null)
+        val outcome = engine.load(
+            EngineLoadRequest(
+                model = model,
+                category = cat,
+                useMmap = true,
+                bypassGuardrail = bypassGuardrail,
+                nCtx = fit.adjustedCtx,
+                guardrailDecision = fit,
+            ),
+        )
+        return when (outcome) {
+            is EngineLoadOutcome.Loaded -> {
+                engineHub.syncSlotState(
+                    slot = slot,
+                    model = model,
+                    residency = EngineResidencyState.ACTIVE_IN_RAM,
+                    note = outcome.note,
+                    routingNotice = "${model.displayName} → ${slot.label} (${outcome.engineType.shortLabel})",
+                    safeBudgetBytes = profile.usableBudgetBytes,
+                )
+                _toastMessage.value = outcome.note.ifBlank { "${model.displayName} active in ${slot.label}" }
+                true
+            }
+            is EngineLoadOutcome.NeedsGuardrailOverride -> {
+                pendingOverrideModel = model
+                _lastGuardrailDecision.value = model.fileName to outcome.decision
+                false
+            }
+            is EngineLoadOutcome.Failed -> {
+                engineHub.syncSlotState(
+                    slot = slot,
+                    model = model,
+                    residency = EngineResidencyState.IDLE_LAZY,
+                    note = outcome.reason,
+                    routingNotice = outcome.reason,
+                    safeBudgetBytes = profile.usableBudgetBytes,
+                )
+                _toastMessage.value = outcome.reason
+                false
+            }
+        }
+    }
+
+    fun unloadSlot(slot: ModelSlot) {
+        viewModelScope.launch {
+            if (slot == ModelSlot.CHAT_LLM) {
+                unloadModel()
+            } else {
+                engineHub.unloadSlot(slot, "Unloaded by user")
+                _toastMessage.value = "${slot.label} unloaded from RAM"
+            }
+        }
+    }
+
+    private fun refreshSlotStates(s: AppSettings, models: List<InstalledModelEntity>) {
+        val hw = _hardwareProfile.value
+        val pairs = listOf(
+            ModelSlot.CHAT_LLM to s.activeModelId,
+            ModelSlot.VOICE_TTS to s.activeTtsModelId,
+            ModelSlot.SPEECH_STT to s.activeSttModelId,
+            ModelSlot.VISION to s.activeVisionModelId,
+        )
+        pairs.forEach { (slot, id) ->
+            val model = id?.let { mId -> models.firstOrNull { it.id == mId } }
+            val current = engineHub.slotSnapshot.value.slotState(slot)
+            if (current.assignedModelId != id || (model != null && current.assignedModelName != model.displayName)) {
+                val res = if (model == null) {
+                    EngineResidencyState.UNASSIGNED
+                } else if (slot == ModelSlot.CHAT_LLM && LlamaEngine.isModelLoaded() && _chatState.value.loadedModelId == model.id) {
+                    EngineResidencyState.ACTIVE_IN_RAM
+                } else {
+                    EngineResidencyState.IDLE_LAZY
+                }
+                engineHub.syncSlotState(
+                    slot = slot,
+                    model = model,
+                    residency = res,
+                    safeBudgetBytes = hw.usableBudgetBytes,
+                )
+            }
+        }
+    }
+
+    // --- Pipeline Studio orchestration actions ---
+    fun applyPipelinePreset(preset: PipelinePreset) =
+        pipelineManager.applyPreset(preset, installedModels.value)
+
+    fun setPipelineExecutionMode(mode: PipelineExecutionMode) =
+        pipelineManager.setExecutionMode(mode)
+
+    fun togglePipelineStep(stepId: String, enabled: Boolean) =
+        pipelineManager.toggleStep(stepId, enabled)
+
+    fun movePipelineStep(stepId: String, delta: Int) =
+        pipelineManager.moveStep(stepId, delta)
+
+    fun removePipelineStep(stepId: String) =
+        pipelineManager.removeStep(stepId)
+
+    fun addPipelineStep(category: ModelCategory) =
+        pipelineManager.addStep(category, installedModels.value.firstOrNull { engineHub.resolveCategory(it) == category })
+
+    fun assignModelToPipelineStep(stepId: String, model: InstalledModelEntity?) =
+        pipelineManager.assignModelToStep(stepId, model)
+
+    fun runPipeline(inputText: String) {
+        viewModelScope.launch {
+            val clean = inputText.trim().ifBlank { "Offline multimodal pipeline input" }
+            pipelineManager.runPipeline(
+                initialInput = ModalityData.Text(clean, sourceCategory = "INPUT"),
+                installedModels = installedModels.value,
+                profile = _hardwareProfile.value,
+            )
+            refreshHardwareProfile()
+        }
+    }
+
+    private fun inferModality(repoId: String, fileName: String): String {
+        return ModelMetadataParser.classifyByHint(fileName, "$repoId $fileName").category.badgeLabel
     }
 }

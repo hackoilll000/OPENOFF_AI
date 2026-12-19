@@ -176,8 +176,15 @@ class LocalVaultRepository(
     suspend fun updateMmprojPairing(modelId: String, mmprojId: String?, mmprojPath: String?) =
         modelDao.updateMmprojPairing(modelId, mmprojId, mmprojPath)
 
-    suspend fun updateModelClassification(modelId: String, role: String, isEmbedding: Boolean, modality: String) =
-        modelDao.updateModelClassification(modelId, role, isEmbedding, modality)
+    suspend fun updateModelClassification(
+        modelId: String,
+        role: String,
+        isEmbedding: Boolean,
+        modality: String,
+        category: String = "TEXT_GENERATION",
+        format: String = "GGUF",
+        engineType: String = "LLAMA_CPP",
+    ) = modelDao.updateModelClassification(modelId, role, isEmbedding, modality, category, format, engineType)
 
     suspend fun getModel(id: String): InstalledModelEntity? = modelDao.getById(id)
 

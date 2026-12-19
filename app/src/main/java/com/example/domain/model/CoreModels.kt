@@ -88,6 +88,10 @@ data class RamGuardrailDecision(
     val autoAdjusted: Boolean,
     val explanation: String,
     val recommendedAlternative: String?,
+    val usedMmap: Boolean = false,
+    val mmapResidentBytes: Long = requiredRamBytes,
+    val effectiveZramCreditBytes: Long = 0L,
+    val bypassedByPolicy: Boolean = false,
 )
 
 enum class ThemeMode(val label: String) {
@@ -176,6 +180,7 @@ enum class GgufModelRole(val key: String, val badgeLabel: String, val isStandalo
     VISION_PROJECTOR("VISION_PROJECTOR", "mmproj", false),
     EMBEDDING("EMBEDDING", "Embedding", false),
     AUDIO_TTS("AUDIO_TTS", "Audio/TTS", false),
+    IMAGE_DIFFUSION("IMAGE_DIFFUSION", "Image Gen", false),
     SPLIT_SHARD("SPLIT_SHARD", "Split File", false),
     CORRUPTED_OR_INCOMPLETE("CORRUPTED_OR_INCOMPLETE", "Invalid", false);
 
@@ -185,6 +190,185 @@ enum class GgufModelRole(val key: String, val badgeLabel: String, val isStandalo
                 ?: TEXT_LLM
     }
 }
+
+enum class ModelFormat(val label: String, val extension: String) {
+    GGUF("GGUF", "gguf"),
+    ONNX("ONNX", "onnx"),
+    TFLITE("TFLite", "tflite"),
+    NCNN("NCNN", "param"),
+    BIN_GGML("GGML .bin", "bin"),
+    SAFETENSORS("Safetensors", "safetensors"),
+    UNKNOWN("Binary", "");
+
+    companion object {
+        fun fromKey(key: String?): ModelFormat =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) || it.label.equals(key, ignoreCase = true) }
+                ?: UNKNOWN
+    }
+}
+
+enum class EngineType(val label: String, val shortLabel: String) {
+    LLAMA_CPP("llama.cpp (mmap)", "llama.cpp"),
+    ONNX_RUNTIME("ONNX Runtime", "ONNX RT"),
+    TFLITE("TensorFlow Lite / LiteRT", "TFLite"),
+    NCNN("NCNN Mobile", "NCNN"),
+    WHISPER_CPP("whisper.cpp", "whisper.cpp"),
+    STABLE_DIFFUSION_CPP("stable-diffusion.cpp", "SD.cpp"),
+    SYSTEM_FALLBACK("Android System Engine", "System");
+
+    companion object {
+        fun fromKey(key: String?): EngineType =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) || it.shortLabel.equals(key, ignoreCase = true) }
+                ?: LLAMA_CPP
+    }
+}
+
+enum class ModalityKind {
+    TEXT,
+    IMAGE,
+    AUDIO,
+    FLOAT_ARRAY,
+    BOUNDING_BOXES,
+    MULTIMODAL,
+}
+
+/**
+ * Canonical 12 offline multi-modal AI categories supported across Vault, Hub,
+ * EngineRouter, and PipelineManager.
+ */
+enum class ModelCategory(
+    val badgeLabel: String,
+    val displayName: String,
+    val recommendedRuntime: EngineType,
+    val expectedInput: ModalityKind,
+    val outputModality: ModalityKind,
+    val isLightweight: Boolean = false,
+) {
+    TEXT_GENERATION("LLM", "Text Generation (Chat / LLM)", EngineType.LLAMA_CPP, ModalityKind.TEXT, ModalityKind.TEXT),
+    SUMMARIZATION("SUMMARY", "Summarization", EngineType.LLAMA_CPP, ModalityKind.TEXT, ModalityKind.TEXT),
+    TRANSLATION("TRANSLATE", "Translation", EngineType.ONNX_RUNTIME, ModalityKind.TEXT, ModalityKind.TEXT, isLightweight = true),
+    TEXT_EMBEDDINGS("EMBED", "Text Embeddings / RAG", EngineType.LLAMA_CPP, ModalityKind.TEXT, ModalityKind.FLOAT_ARRAY, isLightweight = true),
+    IMAGE_GENERATION("IMAGE-GEN", "Image Generation (Text-to-Image)", EngineType.STABLE_DIFFUSION_CPP, ModalityKind.TEXT, ModalityKind.IMAGE),
+    IMAGE_UPSCALING("UPSCALE", "Image-to-Image / Upscaling", EngineType.ONNX_RUNTIME, ModalityKind.IMAGE, ModalityKind.IMAGE, isLightweight = true),
+    VISION_VLM("VLM", "Image-to-Text (Vision / VLM)", EngineType.LLAMA_CPP, ModalityKind.IMAGE, ModalityKind.TEXT),
+    IMAGE_DETECTION("DETECT", "Classification & Object Detection", EngineType.TFLITE, ModalityKind.IMAGE, ModalityKind.BOUNDING_BOXES, isLightweight = true),
+    DEPTH_ESTIMATION("DEPTH", "Depth Estimation", EngineType.ONNX_RUNTIME, ModalityKind.IMAGE, ModalityKind.FLOAT_ARRAY, isLightweight = true),
+    SPEECH_TO_TEXT("ASR", "Speech-to-Text (ASR)", EngineType.WHISPER_CPP, ModalityKind.AUDIO, ModalityKind.TEXT),
+    TEXT_TO_SPEECH("TTS", "Text-to-Speech & Voice Clone", EngineType.ONNX_RUNTIME, ModalityKind.TEXT, ModalityKind.AUDIO, isLightweight = true),
+    TEXT_TO_AUDIO_MUSIC("MUSIC", "Text-to-Audio / Music Gen", EngineType.ONNX_RUNTIME, ModalityKind.TEXT, ModalityKind.AUDIO);
+
+    companion object {
+        fun fromKey(key: String?): ModelCategory =
+            entries.firstOrNull {
+                it.name.equals(key, ignoreCase = true) || it.badgeLabel.equals(key, ignoreCase = true)
+            } ?: TEXT_GENERATION
+    }
+}
+
+enum class ExecutionMemoryPolicy(val label: String, val description: String) {
+    MEMORY_SAVER(
+        label = "Memory-Saver",
+        description = "Auto-unloads each model after its step completes before loading the next via mmap (Best for 6 GB RAM).",
+    ),
+    KEEP_WARM(
+        label = "Keep-Warm",
+        description = "Keeps lightweight engines (TTS/Embeddings/Detection) resident in RAM for instant chaining.",
+    ),
+}
+
+enum class ModelSlot(
+    val label: String,
+    val shortLabel: String,
+    val engineName: String,
+) {
+    CHAT_LLM("Chat Model", "Chat", "llama.cpp"),
+    VOICE_TTS("Voice (TTS)", "TTS", "ONNX Runtime / System"),
+    SPEECH_STT("Speech (STT)", "STT", "whisper.cpp / System"),
+    VISION("Vision / Multimodal", "Vision", "CLIP / mmproj / SD"),
+}
+
+enum class EngineResidencyState(val label: String) {
+    UNASSIGNED("Unassigned"),
+    IDLE_LAZY("Lazy (Disk)"),
+    LOADING("Loading…"),
+    ACTIVE_IN_RAM("Active (RAM)"),
+    UNLOADED_LOW_RAM("Low-RAM Fallback"),
+    ERROR("Route Notice"),
+}
+
+data class SlotRuntimeState(
+    val slot: ModelSlot,
+    val assignedModelId: String? = null,
+    val assignedModelName: String = "Not assigned",
+    val engineLabel: String = slot.engineName,
+    val residency: EngineResidencyState = EngineResidencyState.UNASSIGNED,
+    val estimatedRamBytes: Long = 0L,
+    val statusDetail: String = "",
+)
+
+data class MultiModelSlotSnapshot(
+    val chatSlot: SlotRuntimeState = SlotRuntimeState(ModelSlot.CHAT_LLM),
+    val ttsSlot: SlotRuntimeState = SlotRuntimeState(ModelSlot.VOICE_TTS),
+    val sttSlot: SlotRuntimeState = SlotRuntimeState(ModelSlot.SPEECH_STT),
+    val visionSlot: SlotRuntimeState = SlotRuntimeState(ModelSlot.VISION),
+    val totalActiveAiRamBytes: Long = 0L,
+    val safeConcurrentHeadroomBytes: Long = 0L,
+    val lastRoutingNotice: String? = null,
+) {
+    val allSlots: List<SlotRuntimeState>
+        get() = listOf(chatSlot, ttsSlot, sttSlot, visionSlot)
+
+    fun slotState(slot: ModelSlot): SlotRuntimeState = when (slot) {
+        ModelSlot.CHAT_LLM -> chatSlot
+        ModelSlot.VOICE_TTS -> ttsSlot
+        ModelSlot.SPEECH_STT -> sttSlot
+        ModelSlot.VISION -> visionSlot
+    }
+}
+
+enum class SecondaryLoadAction {
+    ALLOW_CONCURRENT,
+    UNLOAD_OTHER_SECONDARY_THEN_LOAD,
+    USE_LOW_RAM_FALLBACK,
+}
+
+data class MultiModelMemoryDecision(
+    val action: SecondaryLoadAction,
+    val reason: String,
+    val slotsToUnloadFirst: List<ModelSlot> = emptyList(),
+    val projectedTotalRamBytes: Long = 0L,
+    val remainingHeadroomBytes: Long = 0L,
+)
+
+data class ModelSlotRouteResult(
+    val targetSlot: ModelSlot,
+    val targetEngineLabel: String,
+    val autoRerouted: Boolean,
+    val canKeepChatLlmActive: Boolean,
+    val diagnosticTitle: String,
+    val diagnosticMessage: String,
+    val recommendedAction: String? = null,
+    val isCompatibleWithAssignedEngine: Boolean = true,
+)
+
+data class ParsedModelDescriptor(
+    val category: ModelCategory,
+    val format: ModelFormat,
+    val engineType: EngineType,
+    val role: GgufModelRole,
+    val architecture: String,
+    val quantLabel: String,
+    val contextLength: Int = 4096,
+    val blockCount: Int = 24,
+    val kvHeadCount: Int = 4,
+    val headCount: Int = 24,
+    val embeddingLength: Int = 2048,
+    val chatTemplate: String = "N/A",
+    val isEmbedding: Boolean = false,
+    val isVisionProjector: Boolean = false,
+    val diagnosticSummary: String = "",
+    val ggufMetadata: GgufMetadata? = null,
+)
 
 data class GgufHeaderSummary(
     val version: Int,

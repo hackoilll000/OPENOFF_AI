@@ -138,6 +138,10 @@ android {
       signingConfig = signingConfigs.getByName("debugConfig")
       isMinifyEnabled = true
       isShrinkResources = true
+      ndk {
+        abiFilters.clear()
+        abiFilters += listOf("arm64-v8a")
+      }
       matchingFallbacks += listOf("release", "debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
@@ -208,6 +212,9 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.llamacpp.kotlin)
+  implementation(libs.onnxruntime.android)
+  implementation(libs.tensorflow.lite)
+  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.retrofit)

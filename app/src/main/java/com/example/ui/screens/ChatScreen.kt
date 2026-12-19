@@ -103,9 +103,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalView
+import com.example.core.engines.ModelSlotRouter
 import com.example.core.feedback.FeedbackController
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.domain.model.MessageStyle
+import com.example.domain.model.ModelSlot
+import com.example.domain.model.MultiModelSlotSnapshot
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.launch
 import com.example.R
@@ -140,6 +143,7 @@ fun ChatScreen(
     chatState: ChatUiState,
     installedModels: List<InstalledModelEntity>,
     activeModelId: String?,
+    multiModelSlots: MultiModelSlotSnapshot = MultiModelSlotSnapshot(),
     vaultLocked: Boolean,
     thinkingMode: Boolean,
     inferenceConfig: InferenceConfig,
@@ -163,6 +167,7 @@ fun ChatScreen(
     onSaveDraft: (String, String) -> Unit = { _, _ -> },
     onConsumeSharedText: () -> Unit = {},
     onConsumeQuickVoice: () -> Unit = {},
+    onPrepareVoiceCapture: () -> Unit = {},
     onRegenerateLast: () -> Unit,
     onEditMessage: (ChatMessage, String) -> Unit,
     onAttachImage: (String?) -> Unit,
@@ -228,6 +233,7 @@ fun ChatScreen(
     }
 
     fun launchVoiceCapture() {
+        onPrepareVoiceCapture()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak offline prompt")
@@ -350,8 +356,15 @@ fun ChatScreen(
                         )
                     } else {
                         installedModels.forEach { m ->
+                            val route = remember(m) { ModelSlotRouter.classify(m) }
+                            val tag = when (route.targetSlot) {
+                                ModelSlot.CHAT_LLM -> m.quantLabel
+                                ModelSlot.VOICE_TTS -> "Voice · TTS"
+                                ModelSlot.SPEECH_STT -> "Speech · STT"
+                                ModelSlot.VISION -> "Vision Slot"
+                            }
                             DropdownMenuItem(
-                                text = { Text("${m.displayName} (${m.quantLabel})", color = colors.inkPrimary) },
+                                text = { Text("${m.displayName} ($tag)", color = colors.inkPrimary) },
                                 onClick = {
                                     modelMenuExpanded = false
                                     onSelectModel(m)
@@ -446,6 +459,7 @@ fun ChatScreen(
                 else -> "Engine Unavailable"
             }
             val rssSuffix = if (liveMetrics.rssMb > 0) " · ${liveMetrics.rssMb} MB" else ""
+            val voiceHint = if (multiModelSlots.ttsSlot.assignedModelId != null) " · TTS" else ""
             val isActive = chatState.isGenerating || chatState.isModelLoading
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -466,7 +480,7 @@ fun ChatScreen(
                         dotSize = 7.dp,
                     )
                     AnimatedContent(
-                        targetState = "${activeModel.displayName} · ${activeModel.quantLabel} · $statusState$rssSuffix",
+                        targetState = "${activeModel.displayName} · ${activeModel.quantLabel} · $statusState$rssSuffix$voiceHint",
                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
                         label = "status_pill_text",
                     ) { labelText ->

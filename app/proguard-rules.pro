@@ -58,3 +58,9 @@
 
 # Preserve model/GGUF telemetry enums & sealed classes referenced via reflection
 -keep class com.example.domain.model.** { *; }
+
+# ONNX Runtime Android & TensorFlow Lite JNI / native classes
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**

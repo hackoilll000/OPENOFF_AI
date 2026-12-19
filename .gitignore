@@ -17,6 +17,4 @@ local.properties
 .env
 debug.keystore
 .android-preview/
-*.apk
-/APK_Release/*.apk
 

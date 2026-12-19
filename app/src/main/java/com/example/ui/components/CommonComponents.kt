@@ -436,6 +436,7 @@ fun GuardrailBlockedDialog(
     modelName: String,
     decision: RamGuardrailDecision,
     onDismiss: () -> Unit,
+    onLoadAnyway: () -> Unit = {},
 ) {
     val colors = VaultTheme.colors
     AlertDialog(
@@ -446,30 +447,51 @@ fun GuardrailBlockedDialog(
             Icon(
                 imageVector = Icons.Rounded.WarningAmber,
                 contentDescription = null,
-                tint = colors.blockedFg,
+                tint = colors.riskFg,
             )
         },
         title = {
-            Text("Blocked by RAM Guardrail", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            Text("High RAM Usage Warning", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(modelName, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                 Text(decision.explanation, style = MaterialTheme.typography.bodyMedium, color = colors.slateSecondary)
-                if (!decision.recommendedAlternative.isNullOrBlank()) {
-                    Surface(shape = RoundedCornerShape(12.dp), color = colors.sandSurface) {
+                Surface(shape = RoundedCornerShape(12.dp), color = colors.sandSurface) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
-                            text = decision.recommendedAlternative,
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "mmap Working Set: ${RamBudgetCalculator.formatBytes(decision.mmapResidentBytes)} · zRAM Credit: +${RamBudgetCalculator.formatBytes(decision.effectiveZramCreditBytes)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.inkPrimary,
-                            modifier = Modifier.padding(12.dp),
                         )
+                        if (!decision.recommendedAlternative.isNullOrBlank()) {
+                            Text(
+                                text = decision.recommendedAlternative,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.slateSecondary,
+                            )
+                        }
                     }
                 }
             }
         },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("guardrail_cancel_btn"),
+            ) {
+                Text("Cancel", color = colors.inkPrimary)
+            }
+        },
         confirmButton = {
-            GunmetalButton(text = "Understood", onClick = onDismiss)
+            GunmetalButton(
+                text = "Load Anyway (Risk Crash)",
+                onClick = onLoadAnyway,
+                modifier = Modifier.testTag("guardrail_load_anyway_btn"),
+            )
         },
     )
 }

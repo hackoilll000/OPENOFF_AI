@@ -39,12 +39,16 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.data.hub.GgufHeaderParser
+import com.example.data.hub.ModelMetadataParser
 import com.example.data.hub.ModelRegistryPairing
 import com.example.data.local.InstalledModelEntity
+import com.example.domain.model.CompatibilityBadge
 import com.example.domain.model.EnginePreference
 import com.example.domain.model.GgufModelRole
 import com.example.domain.model.InferenceConfig
 import com.example.domain.model.ModelArchEstimate
+import com.example.domain.model.ModelCategory
+import com.example.domain.model.ModelFormat
 import com.example.domain.model.RamGuardrailDecision
 import com.example.ui.components.CompatibilityPill
 import com.example.ui.components.CreamCard
@@ -149,8 +153,10 @@ fun VaultScreen(
                     val isLoaded = model.id == loadedModelId
                     val isQuarantined = model.id in quarantinedIds
                     val role = GgufModelRole.fromKey(model.modelRole)
+                    val category = runCatching { ModelCategory.valueOf(model.modelCategory) }
+                        .getOrElse { ModelMetadataParser.classifyByHint(model.fileName, "${model.repoId} ${model.fileName}").category }
+                    val format = ModelFormat.fromKey(model.modelFormat)
                     val isSplit = GgufHeaderParser.isSplitGgufFileName(model.fileName) || role == GgufModelRole.SPLIT_SHARD
-                    val isAudioTts = role == GgufModelRole.AUDIO_TTS
                     val hasPairedMmproj = !model.pairedMmprojPath.isNullOrBlank()
                     val decision = evaluateFit(
                         model.sizeBytes,
@@ -171,6 +177,28 @@ fun VaultScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
+                                        Text(
+                                            text = category.badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.actionFg,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(999.dp), color = colors.sandSurface) {
+                                        Text(
+                                            text = format.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkPrimary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = model.displayName,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -178,7 +206,8 @@ fun VaultScreen(
                                 )
                                 Text(
                                     text = buildString {
-                                        append("${model.quantLabel} · ${RamBudgetCalculator.formatBytes(model.sizeBytes)} · ${role.badgeLabel}")
+                                        append("${model.quantLabel} · ${RamBudgetCalculator.formatBytes(model.sizeBytes)}")
+                                        append(" · mmap ~${RamBudgetCalculator.formatBytes(decision.mmapResidentBytes)}")
                                         if (hasPairedMmproj) append(" + mmproj")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -290,22 +319,30 @@ fun VaultScreen(
                                     modifier = Modifier.weight(1f).testTag("vault_unload_btn"),
                                 )
                             } else {
+                                val loadLabel = when {
+                                    isModelLoading -> "Loading…"
+                                    isSplit -> "Split Shard"
+                                    category != ModelCategory.TEXT_GENERATION &&
+                                        category != ModelCategory.SUMMARIZATION &&
+                                        category != ModelCategory.TEXT_EMBEDDINGS &&
+                                        category != ModelCategory.VISION_VLM ->
+                                        "Route ${category.badgeLabel}"
+                                    !decision.canLoad || decision.badge == CompatibilityBadge.HIGH_RAM_RISK ->
+                                        "Load Anyway"
+                                    model.isEmbeddingModel -> "Load Embed"
+                                    else -> "Load"
+                                }
                                 GunmetalButton(
-                                    text = when {
-                                        isModelLoading -> "Loading…"
-                                        isSplit -> "Blocked"
-                                        isAudioTts -> "Audio Only"
-                                        model.isEmbeddingModel -> "Load Embed"
-                                        else -> "Load"
-                                    },
-                                    enabled = !isModelLoading && !isBenchmarking && !isSplit && !isAudioTts,
+                                    text = loadLabel,
+                                    enabled = !isModelLoading && !isBenchmarking && !isSplit,
                                     onClick = { onLoadModel(model) },
                                     modifier = Modifier.weight(1f).testTag("vault_load_btn"),
                                 )
                             }
                             GunmetalOutlinedButton(
                                 text = if (isBenchmarking) "Running…" else "Bench",
-                                enabled = !isBenchmarking && !isModelLoading && !isSplit && !isAudioTts && !model.isEmbeddingModel,
+                                enabled = !isBenchmarking && !isModelLoading && !isSplit && !model.isEmbeddingModel &&
+                                    (category == ModelCategory.TEXT_GENERATION || category == ModelCategory.SUMMARIZATION || category == ModelCategory.VISION_VLM),
                                 onClick = { onBenchmark(model) },
                                 modifier = Modifier.weight(1f),
                             )

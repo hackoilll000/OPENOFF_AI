@@ -30,8 +30,16 @@ interface InstalledModelDao {
     @Query("UPDATE installed_models SET pairedMmprojId = :mmprojId, pairedMmprojPath = :mmprojPath WHERE id = :id")
     suspend fun updateMmprojPairing(id: String, mmprojId: String?, mmprojPath: String?)
 
-    @Query("UPDATE installed_models SET modelRole = :role, isEmbeddingModel = :isEmbedding, modality = :modality WHERE id = :id")
-    suspend fun updateModelClassification(id: String, role: String, isEmbedding: Boolean, modality: String)
+    @Query("UPDATE installed_models SET modelRole = :role, isEmbeddingModel = :isEmbedding, modality = :modality, modelCategory = :category, modelFormat = :format, engineType = :engineType WHERE id = :id")
+    suspend fun updateModelClassification(
+        id: String,
+        role: String,
+        isEmbedding: Boolean,
+        modality: String,
+        category: String = "TEXT_GENERATION",
+        format: String = "GGUF",
+        engineType: String = "LLAMA_CPP",
+    )
 
     @Query("DELETE FROM installed_models")
     suspend fun deleteAll()
@@ -98,7 +106,7 @@ interface StudioDao {
         ChatMessageEntity::class,
         StudioArtifactEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class LocalVaultDatabase : RoomDatabase() {
@@ -126,13 +134,21 @@ abstract class LocalVaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE installed_models ADD COLUMN modelCategory TEXT NOT NULL DEFAULT 'TEXT_GENERATION'")
+                db.execSQL("ALTER TABLE installed_models ADD COLUMN modelFormat TEXT NOT NULL DEFAULT 'GGUF'")
+                db.execSQL("ALTER TABLE installed_models ADD COLUMN engineType TEXT NOT NULL DEFAULT 'LLAMA_CPP'")
+            }
+        }
+
         fun getInstance(context: Context): LocalVaultDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     LocalVaultDatabase::class.java,
                     "localvault_encrypted.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
     }
 }

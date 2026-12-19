@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import com.example.core.hardware.RamBudgetCalculator
+import com.example.core.pipeline.PipelineExecutionMode
+import com.example.core.pipeline.PipelinePreset
+import com.example.core.pipeline.PipelineUiState
 import com.example.core.security.KeystoreManager
 import com.example.data.download.DownloadStatus
 import com.example.data.download.DownloadTaskState
@@ -58,13 +62,22 @@ import com.example.data.hub.RecommendedModelPreset
 import com.example.data.hub.RecommendedModels
 import com.example.data.local.InstalledModelEntity
 import com.example.data.local.StudioArtifactEntity
+import com.example.domain.model.ExecutionMemoryPolicy
 import com.example.domain.model.HardwareProfile
+import com.example.domain.model.ModelCategory as ToolkitCategory
 import com.example.ui.components.CreamCard
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
+import com.example.ui.components.PipelineStudioSection
 import com.example.ui.components.VaultTopBar
 import com.example.ui.components.formatDownloadStatusLine
 import com.example.ui.theme.VaultTheme
+
+private enum class StudioMode {
+    IMAGE,
+    VIDEO,
+    PIPELINE,
+}
 
 @Composable
 fun StudioScreen(
@@ -75,6 +88,9 @@ fun StudioScreen(
     installedModels: List<InstalledModelEntity> = emptyList(),
     downloadTasks: Map<String, DownloadTaskState> = emptyMap(),
     resolvingPresetKey: String? = null,
+    pipelineState: PipelineUiState = PipelineUiState(),
+    pipelineLifecycleLog: List<String> = emptyList(),
+    executionPolicy: ExecutionMemoryPolicy = ExecutionMemoryPolicy.MEMORY_SAVER,
     onToggleVault: () -> Unit,
     onGenerate: (prompt: String, negative: String, aspect: String, steps: Int, seed: Long, isVideo: Boolean) -> Unit,
     onDownloadPreset: (RecommendedModelPreset) -> Unit = {},
@@ -83,9 +99,18 @@ fun StudioScreen(
     onCancelDownload: (String) -> Unit = {},
     onOpenVault: () -> Unit = {},
     onOpenHubForModel: (categoryHubKey: String, query: String) -> Unit = { _, _ -> },
+    onApplyPipelinePreset: (PipelinePreset) -> Unit = {},
+    onSetPipelineExecutionMode: (PipelineExecutionMode) -> Unit = {},
+    onTogglePipelineStep: (String, Boolean) -> Unit = { _, _ -> },
+    onMovePipelineStep: (String, Int) -> Unit = { _, _ -> },
+    onRemovePipelineStep: (String) -> Unit = {},
+    onAddPipelineStep: (ToolkitCategory) -> Unit = {},
+    onAssignModelToPipelineStep: (String, InstalledModelEntity?) -> Unit = { _, _ -> },
+    onRunPipeline: (String) -> Unit = {},
 ) {
     val colors = VaultTheme.colors
-    var modeVideo by remember { mutableStateOf(false) }
+    var studioMode by remember { mutableStateOf(StudioMode.IMAGE) }
+    val modeVideo = studioMode == StudioMode.VIDEO
     var advisorCategory by remember { mutableStateOf(ModelCategory.UNCENSORED) }
     var prompt by remember { mutableStateOf("") }
     var negative by remember { mutableStateOf("blurry, distorted, low quality") }
@@ -145,26 +170,52 @@ fun StudioScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ModeTabPill(
                         label = "Image",
-                        selected = !modeVideo,
+                        selected = studioMode == StudioMode.IMAGE,
                         icon = { Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp)) },
-                        onClick = { modeVideo = false },
+                        onClick = { studioMode = StudioMode.IMAGE },
                         modifier = Modifier.weight(1f).testTag("studio_image_tab"),
                     )
                     ModeTabPill(
                         label = "Video",
-                        selected = modeVideo,
+                        selected = studioMode == StudioMode.VIDEO,
                         icon = { Icon(Icons.Outlined.Movie, null, modifier = Modifier.size(16.dp)) },
-                        onClick = { modeVideo = true },
+                        onClick = { studioMode = StudioMode.VIDEO },
                         modifier = Modifier.weight(1f).testTag("studio_video_tab"),
+                    )
+                    ModeTabPill(
+                        label = "Pipeline",
+                        selected = studioMode == StudioMode.PIPELINE,
+                        icon = { Icon(Icons.Outlined.Hub, null, modifier = Modifier.size(16.dp)) },
+                        onClick = { studioMode = StudioMode.PIPELINE },
+                        modifier = Modifier.weight(1f).testTag("studio_pipeline_tab"),
                     )
                 }
             }
 
-            if (modeVideo && profile.tier.code < 2) {
+            if (studioMode == StudioMode.PIPELINE) {
+                item(key = "pipeline_studio_section") {
+                    PipelineStudioSection(
+                        pipelineState = pipelineState,
+                        lifecycleLog = pipelineLifecycleLog,
+                        executionPolicy = executionPolicy,
+                        installedModels = installedModels,
+                        onApplyPreset = onApplyPipelinePreset,
+                        onSetExecutionMode = onSetPipelineExecutionMode,
+                        onToggleStep = onTogglePipelineStep,
+                        onMoveStep = onMovePipelineStep,
+                        onRemoveStep = onRemovePipelineStep,
+                        onAddStep = onAddPipelineStep,
+                        onAssignModelToStep = onAssignModelToPipelineStep,
+                        onRunPipeline = onRunPipeline,
+                    )
+                }
+            }
+
+            if (studioMode == StudioMode.VIDEO && profile.tier.code < 2) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -187,7 +238,7 @@ fun StudioScreen(
                 }
             }
 
-            if (!hasStableDiffusion) {
+            if (studioMode != StudioMode.PIPELINE && !hasStableDiffusion) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -204,6 +255,7 @@ fun StudioScreen(
                 }
             }
 
+            if (studioMode != StudioMode.PIPELINE) {
             item {
                 CreamCard {
                     Text("Prompt", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
@@ -318,6 +370,7 @@ fun StudioScreen(
                         modifier = Modifier.fillMaxWidth().testTag("studio_generate_btn"),
                     )
                 }
+            }
             }
 
             item(key = "studio_image_models_card") {

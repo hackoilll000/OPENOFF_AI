@@ -348,6 +348,10 @@ private fun LocalVaultApp(
     val liveNativeMetrics by viewModel.liveNativeMetrics.collectAsStateWithLifecycle()
     val nativeCaps by viewModel.nativeCapabilities.collectAsStateWithLifecycle()
     val nativeDiagnosticError by viewModel.nativeDiagnosticError.collectAsStateWithLifecycle()
+    val slotSnapshot by viewModel.slotSnapshot.collectAsStateWithLifecycle()
+    val pipelineState by viewModel.pipelineState.collectAsStateWithLifecycle()
+    val pipelineLifecycleLog by viewModel.pipelineLifecycleLog.collectAsStateWithLifecycle()
+    val mmapTelemetry by viewModel.mmapTelemetry.collectAsStateWithLifecycle()
     val requestedTab by pendingNavTab.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(LocalVaultTab.CHAT) }
@@ -565,6 +569,9 @@ private fun LocalVaultApp(
                                 installedModels = installedModels,
                                 downloadTasks = downloadTasks,
                                 resolvingPresetKey = hubState.resolvingPresetKey,
+                                pipelineState = pipelineState,
+                                pipelineLifecycleLog = pipelineLifecycleLog,
+                                executionPolicy = settings.executionMemoryPolicy,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
                                 onGenerate = viewModel::requestStudioGeneration,
                                 onDownloadPreset = viewModel::downloadRecommendedPreset,
@@ -576,6 +583,14 @@ private fun LocalVaultApp(
                                     viewModel.openHubForRecommendation(categoryKey, query)
                                     currentTab = LocalVaultTab.HUB
                                 },
+                                onApplyPipelinePreset = viewModel::applyPipelinePreset,
+                                onSetPipelineExecutionMode = viewModel::setPipelineExecutionMode,
+                                onTogglePipelineStep = viewModel::togglePipelineStep,
+                                onMovePipelineStep = viewModel::movePipelineStep,
+                                onRemovePipelineStep = viewModel::removePipelineStep,
+                                onAddPipelineStep = viewModel::addPipelineStep,
+                                onAssignModelToPipelineStep = viewModel::assignModelToPipelineStep,
+                                onRunPipeline = viewModel::runPipeline,
                             )
 
                             LocalVaultTab.HUB -> HubScreen(
@@ -630,6 +645,9 @@ private fun LocalVaultApp(
                                 settings = settings,
                                 nativeCaps = nativeCaps,
                                 liveMetrics = liveNativeMetrics,
+                                slotSnapshot = slotSnapshot,
+                                installedModels = installedModels,
+                                mmapTelemetry = mmapTelemetry,
                                 onRefreshHardware = viewModel::refreshHardwareProfile,
                                 onShowNativeDiagnostic = viewModel::showNativeDiagnostic,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
@@ -649,6 +667,12 @@ private fun LocalVaultApp(
                                     UiSoundEffects.playStepChime(context)
                                     forceReplayTutorial = true
                                 },
+                                onToggleDisableGuardrail = viewModel::setDisableRamGuardrail,
+                                onSelectExecutionPolicy = viewModel::setExecutionMemoryPolicy,
+                                onToggleTtsAutoUnload = viewModel::setTtsAutoUnload,
+                                onToggleLowRamFallback = viewModel::setLowRamAutoFallback,
+                                onAssignSlotModel = viewModel::assignModelToSlot,
+                                onUnloadSlotModel = viewModel::unloadSlot,
                             )
                         }
                     }
@@ -706,6 +730,7 @@ private fun LocalVaultApp(
             modelName = modelName,
             decision = decision,
             onDismiss = viewModel::dismissGuardrailDialog,
+            onLoadAnyway = viewModel::confirmLoadAnyway,
         )
     }
 

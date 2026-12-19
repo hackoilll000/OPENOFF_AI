@@ -64,25 +64,32 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import com.example.core.audio.UiSoundEngine
 import com.example.core.feedback.FeedbackController
+import com.example.core.hardware.MmapTelemetryStatus
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.nativebridge.LlamaMetrics
 import com.example.core.nativebridge.NativeCapabilities
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.data.local.AppSettings
+import com.example.data.local.InstalledModelEntity
 import com.example.domain.model.AccentPreset
 import com.example.domain.model.AppAppearanceConfig
 import com.example.domain.model.CodeBlockTheme
+import com.example.domain.model.ExecutionMemoryPolicy
 import com.example.domain.model.GraphicsMode
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.InferenceConfig
 import com.example.domain.model.KvCacheType
 import com.example.domain.model.MessageStyle
+import com.example.domain.model.ModelSlot
+import com.example.domain.model.MultiModelSlotSnapshot
 import com.example.domain.model.PowerMode
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThermalLevel
 import com.example.ui.components.CreamCard
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
+import com.example.ui.components.MemoryPolicyAndGuardrailCard
+import com.example.ui.components.MultiModelSlotsCard
 import com.example.ui.components.VaultTopBar
 import com.example.ui.theme.VaultTheme
 import java.util.Locale
@@ -93,6 +100,9 @@ fun SettingsMonitorScreen(
     settings: AppSettings,
     nativeCaps: NativeCapabilities,
     liveMetrics: LlamaMetrics,
+    slotSnapshot: MultiModelSlotSnapshot = MultiModelSlotSnapshot(),
+    installedModels: List<InstalledModelEntity> = emptyList(),
+    mmapTelemetry: MmapTelemetryStatus = MmapTelemetryStatus(),
     onRefreshHardware: () -> Unit,
     onShowNativeDiagnostic: () -> Unit,
     onToggleVault: () -> Unit,
@@ -109,6 +119,12 @@ fun SettingsMonitorScreen(
     onWipeChats: () -> Unit,
     onNuclearWipe: () -> Unit,
     onReplayTutorial: () -> Unit,
+    onToggleDisableGuardrail: (Boolean) -> Unit = {},
+    onSelectExecutionPolicy: (ExecutionMemoryPolicy) -> Unit = {},
+    onToggleTtsAutoUnload: (Boolean) -> Unit = {},
+    onToggleLowRamFallback: (Boolean) -> Unit = {},
+    onAssignSlotModel: (ModelSlot, InstalledModelEntity) -> Unit = { _, _ -> },
+    onUnloadSlotModel: (ModelSlot) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -152,6 +168,29 @@ fun SettingsMonitorScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "memory_policy_guardrail_card") {
+                MemoryPolicyAndGuardrailCard(
+                    disableRamGuardrail = settings.disableRamGuardrail,
+                    executionPolicy = settings.executionMemoryPolicy,
+                    mmapTelemetry = mmapTelemetry,
+                    ttsAutoUnload = settings.ttsAutoUnload,
+                    lowRamFallback = settings.lowRamAutoFallback,
+                    onToggleDisableGuardrail = onToggleDisableGuardrail,
+                    onSelectExecutionPolicy = onSelectExecutionPolicy,
+                    onToggleTtsAutoUnload = onToggleTtsAutoUnload,
+                    onToggleLowRamFallback = onToggleLowRamFallback,
+                )
+            }
+
+            item(key = "multi_model_slots_card") {
+                MultiModelSlotsCard(
+                    snapshot = slotSnapshot,
+                    installedModels = installedModels,
+                    onAssignSlot = onAssignSlotModel,
+                    onUnloadSlot = onUnloadSlotModel,
+                )
+            }
+
             // Signature Appearance & Adaptive Graphics Engine
             item {
                 CreamCard {

@@ -370,6 +370,22 @@ class ModelDownloadManager(
                 throw IllegalStateException("Downloaded file is not a valid GGUF model (missing GGUF header). Please retry.")
             }
 
+            if (finalFile.name.endsWith(".onnx", ignoreCase = true)) {
+                runCatching {
+                    val scReq = Request.Builder()
+                        .url("${file.downloadUrl}.json")
+                        .header("User-Agent", "LocalVault/1.3 (Android; Offline AI Runner)")
+                        .build()
+                    okHttpClient.newCall(scReq).execute().use { scResp ->
+                        if (scResp.isSuccessful) {
+                            scResp.body?.bytes()?.let { bytes ->
+                                File("${finalFile.absolutePath}.json").writeBytes(bytes)
+                            }
+                        }
+                    }
+                }
+            }
+
             val parsedMeta = runCatching {
                 finalFile.inputStream().use { ins ->
                     val hdr = ByteArray(65536)

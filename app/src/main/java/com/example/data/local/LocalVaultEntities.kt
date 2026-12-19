@@ -30,6 +30,9 @@ data class InstalledModelEntity(
     val pairedMmprojId: String? = null,
     val expectedSizeBytes: Long = 0L,
     val isEmbeddingModel: Boolean = false,
+    val modelCategory: String = "TEXT_GENERATION",
+    val modelFormat: String = "GGUF",
+    val engineType: String = "LLAMA_CPP",
     val installedAtEpochMs: Long = System.currentTimeMillis(),
 )
 

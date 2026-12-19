@@ -319,11 +319,18 @@ object LlamaEngine {
             validateTensors = true,
         )
         if (!preflight.canLoadWithLlama) {
+            val slotHint = com.example.core.engines.ModelSlotRouter.classifyFilePath(f)
             lastLoadError = buildString {
-                appendLine(preflight.userMessage)
-                preflight.suggestedAction?.let { append("Fix: $it") }
+                if (slotHint.autoRerouted) {
+                    appendLine("${slotHint.diagnosticTitle} (${slotHint.targetSlot.label} · ${slotHint.targetEngineLabel})")
+                    appendLine(slotHint.diagnosticMessage)
+                } else {
+                    appendLine(preflight.userMessage)
+                }
+                val action = slotHint.recommendedAction ?: preflight.suggestedAction
+                action?.let { append("Fix: $it") }
             }.trim()
-            runCatching { Log.w(TAG, "Smart Route blocked load (${preflight.role}): $lastLoadError") }
+            runCatching { Log.w(TAG, "Smart Route blocked llama.cpp load (${preflight.role} -> ${slotHint.targetSlot}): $lastLoadError") }
             return if (preflight.role == GgufModelRole.CORRUPTED_OR_INCOMPLETE) {
                 STATUS_FILE_NOT_FOUND
             } else {

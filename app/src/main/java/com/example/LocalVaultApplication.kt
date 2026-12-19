@@ -35,6 +35,11 @@ class LocalVaultApplication : Application() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.example.core.hardware.MemoryPolicyManager.onTrimMemory(level)
+    }
+
     companion object {
         const val CRASH_LOG_FILE = "last_crash.txt"
     }

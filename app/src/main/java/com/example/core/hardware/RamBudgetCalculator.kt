@@ -104,6 +104,188 @@ object RamBudgetCalculator {
     }
 
     /**
+     * When `mmap` is enabled, the Linux/Android kernel maps the GGUF/TFLite/ONNX file pages lazily
+     * instead of copying 100% of weights into anonymous heap. Typical active RSS working set sits
+     * around ~38%–45% of weights plus active KV cache & scratch buffers.
+     */
+    const val MMAP_ACTIVE_WORKING_SET_RATIO = 0.42
+
+    /**
+     * Computes Android zRAM/swap headroom bonus (bounded at 45% of reported swapTotal and
+     * capped at 1.5 GiB so swap thrashing never tricks the estimator into runaway allocations).
+     */
+    fun computeZramCreditBytes(swapTotalBytes: Long, tier: DeviceTier): Long {
+        if (swapTotalBytes <= 0L) return 0L
+        val maxCap = when (tier) {
+            DeviceTier.TIER_0_ULTRA_LOW -> 768L * MIB
+            DeviceTier.TIER_1_BUDGET_MID -> 1280L * MIB
+            DeviceTier.TIER_2_UPPER_MID, DeviceTier.TIER_3_FLAGSHIP -> 1536L * MIB
+        }
+        return (swapTotalBytes * 0.45).roundToLong().coerceAtMost(maxCap)
+    }
+
+    /**
+     * Effective memory budget combining free RAM minus OS reserve plus bounded zRAM credit.
+     */
+    fun computeEffectiveAvailableWithZram(
+        memAvailableBytes: Long,
+        swapTotalBytes: Long,
+        tier: DeviceTier,
+    ): Long {
+        val baseUsable = computeUsableBudgetBytes(memAvailableBytes, tier)
+        return baseUsable + computeZramCreditBytes(swapTotalBytes, tier)
+    }
+
+    /**
+     * Computes resident RAM requirements factoring in `useMmap` when requested.
+     * Returns Triple(totalResidentBytes, kvBytes, scratchBytes).
+     */
+    fun computeRequiredRamBytesMmap(
+        modelFileBytes: Long,
+        arch: ModelArchEstimate,
+        nCtx: Int,
+        kvType: KvCacheType,
+        tier: DeviceTier,
+        useMmap: Boolean,
+    ): Triple<Long, Long, Long> {
+        val ratio = if (useMmap) MMAP_ACTIVE_WORKING_SET_RATIO else WEIGHT_OVERHEAD_MULTIPLIER
+        val weightResident = ceil(modelFileBytes.toDouble() * ratio).toLong()
+        val kvBytes = computeKvCacheBytes(arch.nLayers, arch.nKvHeads, arch.headDim, nCtx, kvType)
+        val scratchBytes = computeScratchBufferBytes(modelFileBytes, nCtx, tier)
+        return Triple(weightResident + kvBytes + scratchBytes, kvBytes, scratchBytes)
+    }
+
+    /**
+     * Policy-aware guardrail evaluator factoring in `mmap` page residency, Android `zRAM`/swap,
+     * and the persistent `disableGuardrail` override toggle.
+     */
+    fun evaluateWithPolicy(
+        modelFileBytes: Long,
+        availableRamBytes: Long,
+        swapTotalBytes: Long,
+        tier: DeviceTier,
+        requestedCtx: Int = defaultCtxForTier(tier),
+        requestedKvType: KvCacheType = defaultKvForTier(tier),
+        arch: ModelArchEstimate = estimateArchitectureFromSize(modelFileBytes),
+        requestedGpuOffload: Boolean = tier == DeviceTier.TIER_3_FLAGSHIP,
+        useMmap: Boolean = true,
+        disableGuardrail: Boolean = false,
+    ): RamGuardrailDecision {
+        val zramCredit = computeZramCreditBytes(swapTotalBytes, tier)
+        val effectiveBudget = computeEffectiveAvailableWithZram(availableRamBytes, swapTotalBytes, tier)
+        val (residentWithMmap, kv, scratch) = computeRequiredRamBytesMmap(
+            modelFileBytes = modelFileBytes,
+            arch = arch,
+            nCtx = requestedCtx,
+            kvType = requestedKvType,
+            tier = tier,
+            useMmap = useMmap,
+        )
+
+        if (disableGuardrail) {
+            return RamGuardrailDecision(
+                badge = if (residentWithMmap <= effectiveBudget) CompatibilityBadge.USABLE_SLOWER else CompatibilityBadge.HIGH_RAM_RISK,
+                canLoad = true,
+                requiredRamBytes = residentWithMmap,
+                kvCacheBytes = kv,
+                scratchBufferBytes = scratch,
+                adjustedCtx = requestedCtx,
+                adjustedKvType = requestedKvType,
+                disableGpuOffload = !requestedGpuOffload,
+                autoAdjusted = false,
+                explanation = "RAM Guardrail disabled by user override. mmap resident ~${formatBytes(residentWithMmap)} (zRAM +${formatBytes(zramCredit)}).",
+                recommendedAlternative = null,
+                usedMmap = useMmap,
+                mmapResidentBytes = residentWithMmap,
+                effectiveZramCreditBytes = zramCredit,
+                bypassedByPolicy = true,
+            )
+        }
+
+        // Fast-path: fits cleanly using mmap + zRAM
+        if (effectiveBudget > 0L && residentWithMmap <= (effectiveBudget * 0.85).toLong()) {
+            return RamGuardrailDecision(
+                badge = CompatibilityBadge.OPTIMAL,
+                canLoad = true,
+                requiredRamBytes = residentWithMmap,
+                kvCacheBytes = kv,
+                scratchBufferBytes = scratch,
+                adjustedCtx = requestedCtx,
+                adjustedKvType = requestedKvType,
+                disableGpuOffload = !requestedGpuOffload,
+                autoAdjusted = false,
+                explanation = "Fits cleanly with mmap (~${formatBytes(residentWithMmap)} active RSS) + ${formatBytes(zramCredit)} zRAM.",
+                recommendedAlternative = null,
+                usedMmap = useMmap,
+                mmapResidentBytes = residentWithMmap,
+                effectiveZramCreditBytes = zramCredit,
+            )
+        }
+
+        // Auto-step context/KV ladder with mmap + zRAM
+        val ctxSteps = listOf(requestedCtx, 4096, 2048, 1024).filter { it <= requestedCtx }.distinct().sortedDescending()
+        val kvSteps = listOf(requestedKvType, KvCacheType.Q8_0, KvCacheType.Q4_0).distinctBy { it.ordinalCode }
+        for (kvCandidate in kvSteps) {
+            for (ctxCandidate in ctxSteps) {
+                val (req, candKv, candScratch) = computeRequiredRamBytesMmap(
+                    modelFileBytes, arch, ctxCandidate, kvCandidate, tier, useMmap,
+                )
+                if (effectiveBudget > 0L && req <= effectiveBudget) {
+                    val didAdjust = ctxCandidate != requestedCtx || kvCandidate != requestedKvType
+                    return RamGuardrailDecision(
+                        badge = if (req <= (effectiveBudget * 0.90).toLong()) {
+                            CompatibilityBadge.USABLE_SLOWER
+                        } else {
+                            CompatibilityBadge.HIGH_RAM_RISK
+                        },
+                        canLoad = true,
+                        requiredRamBytes = req,
+                        kvCacheBytes = candKv,
+                        scratchBufferBytes = candScratch,
+                        adjustedCtx = ctxCandidate,
+                        adjustedKvType = kvCandidate,
+                        disableGpuOffload = requestedGpuOffload && req > (effectiveBudget * 0.82).toLong(),
+                        autoAdjusted = didAdjust,
+                        explanation = "mmap active (~${formatBytes(req)} RSS, zRAM +${formatBytes(zramCredit)}). ${if (didAdjust) "Auto-tuned ctx=$ctxCandidate KV=${kvCandidate.label}." else ""}",
+                        recommendedAlternative = null,
+                        usedMmap = useMmap,
+                        mmapResidentBytes = req,
+                        effectiveZramCreditBytes = zramCredit,
+                    )
+                }
+            }
+        }
+
+        // Exceeds safe budget even with mmap + zRAM -> show warning with Load Anyway option
+        val (minReq, minKv, minScratch) = computeRequiredRamBytesMmap(
+            modelFileBytes, arch, 1024, KvCacheType.Q4_0, tier, useMmap,
+        )
+        val withinRiskBand = effectiveBudget > 0L && minReq <= (effectiveBudget * 1.15).toLong()
+        val recommendation = when (tier) {
+            DeviceTier.TIER_0_ULTRA_LOW -> "Use a 0.5B–1.5B model or tap Load Anyway (Risk Crash)."
+            DeviceTier.TIER_1_BUDGET_MID -> "Use a 1.5B–4B model in Q4_K_M/IQ4_XS, or tap Load Anyway with mmap."
+            DeviceTier.TIER_2_UPPER_MID -> "Use Q4_K_M / IQ3_M quant or tap Load Anyway."
+            DeviceTier.TIER_3_FLAGSHIP -> "Close background apps or tap Load Anyway."
+        }
+        return RamGuardrailDecision(
+            badge = if (withinRiskBand) CompatibilityBadge.HIGH_RAM_RISK else CompatibilityBadge.UNSUPPORTED,
+            canLoad = withinRiskBand,
+            requiredRamBytes = minReq,
+            kvCacheBytes = minKv,
+            scratchBufferBytes = minScratch,
+            adjustedCtx = 1024,
+            adjustedKvType = KvCacheType.Q4_0,
+            disableGpuOffload = true,
+            autoAdjusted = true,
+            explanation = "Estimated mmap working set is ${formatBytes(minReq)} (vs ${formatBytes(effectiveBudget)} free RAM + zRAM). You can Cancel or Load Anyway (Risk Crash).",
+            recommendedAlternative = recommendation,
+            usedMmap = useMmap,
+            mmapResidentBytes = minReq,
+            effectiveZramCreditBytes = zramCredit,
+        )
+    }
+
+    /**
      * Evaluates compatibility and auto-steps down context length, KV precision, and GPU
      * offloading if the requested config exceeds Usable_Budget.
      */

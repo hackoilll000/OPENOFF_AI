@@ -318,7 +318,11 @@ object GgufHeaderParser {
         "nomic-bert", "bge-", "/bge", "jina", "e5-", "gte-", "snowflake", "all-minilm", "rerank", "embedding", "embed",
     )
     private val AUDIO_TTS_MARKERS = listOf(
-        "whisper", "kokoro", "piper", "vits", "bark", "outetts", "llasa", "parler", "mimi",
+        "whisper", "kokoro", "piper", "vits", "bark", "outetts", "llasa", "parler", "mimi", "zonos", "musicgen", "yue",
+    )
+    private val DIFFUSION_MARKERS = listOf(
+        "stable-diffusion", "stable_diffusion", "sdxl", "sd-turbo", "sd15", "sd1.5", "sd-v1", "sd2", "flux",
+        "diffusion", "unet", "vae", "ltx-video", "wan2", "controlnet", "lora",
     )
     private val VLM_MARKERS = listOf(
         "qwen2vl", "qwen2_vl", "qwen2_5_vl", "qwen2.5-vl", "lfm3-vl", "lfm2-vl", "llava", "smolvlm", "pixtral", "internvl", "minicpmv", "moondream", "vision",
@@ -414,14 +418,35 @@ object GgufHeaderParser {
             )
         }
 
-        // 6. Audio/TTS GGUF check
+        // 5b. Image / Video Diffusion GGUF check (SD v1.5, SDXL, Flux, Wan, LTX)
+        val isDiffusion = archLower == "diffusion" ||
+            archLower == "flux" ||
+            archLower == "sdxl" ||
+            archLower == "unet" ||
+            typeLower == "diffusion" ||
+            (archLower == "unknown" && DIFFUSION_MARKERS.any { it in combined }) ||
+            DIFFUSION_MARKERS.any { it in combined }
+        if (isDiffusion && "instruct" !in nameLower && "chat" !in nameLower) {
+            return GgufPreflightReport(
+                role = GgufModelRole.IMAGE_DIFFUSION,
+                canLoadWithLlama = false,
+                metadata = meta.copy(
+                    architecture = meta.architecture.takeUnless { it == "unknown" } ?: "diffusion",
+                    chatTemplate = "N/A (Diffusion)",
+                ),
+                userMessage = "${file.name} is an Image/Video Diffusion model (${meta.architecture.takeUnless { it == "unknown" } ?: "stable-diffusion"}), not a Chat LLM.",
+                suggestedAction = "Route via Studio (stable-diffusion.cpp) or Pipeline Studio instead of Chat llama.cpp.",
+            )
+        }
+
+        // 6. Audio/TTS/Music GGUF check
         if (AUDIO_TTS_MARKERS.any { it in combined } && !nameLower.contains("instruct")) {
             return GgufPreflightReport(
                 role = GgufModelRole.AUDIO_TTS,
                 canLoadWithLlama = false,
-                metadata = meta,
-                userMessage = "${file.name} is an Audio/TTS model (${meta.architecture}).",
-                suggestedAction = "Audio/TTS weights cannot run as a text chat model.",
+                metadata = meta.copy(chatTemplate = "N/A (Audio/Voice)"),
+                userMessage = "${file.name} is an Audio/Speech/Music model (${meta.architecture}).",
+                suggestedAction = "Route to Whisper ASR, ONNX/Audio TTS, or Music Gen slot instead of Chat LLM.",
             )
         }
 
