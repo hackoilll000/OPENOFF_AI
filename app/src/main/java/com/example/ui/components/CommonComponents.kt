@@ -1,10 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -19,20 +25,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -43,37 +46,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.hardware.RamBudgetCalculator
+import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.domain.model.CompatibilityBadge
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.RamGuardrailDecision
 import com.example.domain.model.WatchdogQuarantine
-import com.example.ui.theme.BlockedBg
-import com.example.ui.theme.BlockedRed
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.GunmetalElevated
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalBg
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.RiskBg
-import com.example.ui.theme.RiskOrange
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
-import com.example.ui.theme.UsableAmber
-import com.example.ui.theme.UsableBg
+import com.example.ui.theme.VaultTheme
 
 @Composable
 fun CreamCard(
@@ -81,12 +69,14 @@ fun CreamCard(
     padding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = VaultTheme.colors
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = CardWhite,
-        border = BorderStroke(1.dp, HairlineBorder),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
         tonalElevation = 0.dp,
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
     ) {
         Column(modifier = Modifier.padding(padding), content = content)
     }
@@ -100,11 +90,13 @@ fun GunmetalButton(
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
+    val colors = VaultTheme.colors
+    val perf = LocalUiPerformanceProfile.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+        targetValue = if (pressed && perf.allowSprings) 0.96f else 1f,
+        animationSpec = perf.floatPressSpec(),
         label = "btn_scale",
     )
     Button(
@@ -113,10 +105,10 @@ fun GunmetalButton(
         interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = GunmetalBlack,
-            contentColor = CreamBackground,
-            disabledContainerColor = SandSurface,
-            disabledContentColor = MutedCaption,
+            containerColor = colors.actionBg,
+            contentColor = colors.actionFg,
+            disabledContainerColor = colors.sandSurface,
+            disabledContentColor = colors.mutedCaption,
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         modifier = modifier
@@ -146,17 +138,32 @@ fun GunmetalOutlinedButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val colors = VaultTheme.colors
+    val perf = LocalUiPerformanceProfile.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && perf.allowSprings) 0.97f else 1f,
+        animationSpec = perf.floatPressSpec(),
+        label = "outlined_btn_scale",
+    )
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (enabled) GunmetalBlack else HairlineBorder),
+        border = BorderStroke(1.dp, if (enabled) colors.actionBg else colors.border),
         colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = GunmetalBlack,
-            disabledContentColor = MutedCaption,
+            contentColor = colors.inkPrimary,
+            disabledContentColor = colors.mutedCaption,
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        modifier = modifier.height(48.dp),
+        modifier = modifier
+            .height(48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
     ) {
         Text(
             text = text,
@@ -172,11 +179,12 @@ fun CompatibilityPill(
     badge: CompatibilityBadge,
     modifier: Modifier = Modifier,
 ) {
+    val colors = VaultTheme.colors
     val (fg, bg) = when (badge) {
-        CompatibilityBadge.OPTIMAL -> OptimalGreen to OptimalBg
-        CompatibilityBadge.USABLE_SLOWER -> UsableAmber to UsableBg
-        CompatibilityBadge.HIGH_RAM_RISK -> RiskOrange to RiskBg
-        CompatibilityBadge.UNSUPPORTED -> BlockedRed to BlockedBg
+        CompatibilityBadge.OPTIMAL -> colors.optimalFg to colors.optimalBg
+        CompatibilityBadge.USABLE_SLOWER -> colors.usableFg to colors.usableBg
+        CompatibilityBadge.HIGH_RAM_RISK -> colors.riskFg to colors.riskBg
+        CompatibilityBadge.UNSUPPORTED -> colors.blockedFg to colors.blockedBg
     }
     Surface(
         modifier = modifier,
@@ -200,6 +208,7 @@ fun VaultTopBar(
     onToggleVault: () -> Unit,
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
+    val colors = VaultTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -211,7 +220,7 @@ fun VaultTopBar(
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium,
-                color = InkPrimary,
+                color = colors.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -219,7 +228,7 @@ fun VaultTopBar(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -230,11 +239,27 @@ fun VaultTopBar(
                 trailingAction()
                 Spacer(modifier = Modifier.width(6.dp))
             }
+            val pillBg by animateColorAsState(
+                targetValue = if (vaultLocked) colors.actionBg else colors.card,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                label = "vault_pill_bg",
+            )
+            val pillBorder by animateColorAsState(
+                targetValue = if (vaultLocked) colors.actionBg else colors.border,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                label = "vault_pill_border",
+            )
+            val pillFg by animateColorAsState(
+                targetValue = if (vaultLocked) colors.actionFg else colors.inkPrimary,
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "vault_pill_fg",
+            )
             Surface(
                 onClick = onToggleVault,
                 shape = RoundedCornerShape(999.dp),
-                color = if (vaultLocked) GunmetalBlack else CardWhite,
-                border = BorderStroke(1.dp, if (vaultLocked) GunmetalBlack else HairlineBorder),
+                color = pillBg,
+                border = BorderStroke(1.dp, pillBorder),
+                shadowElevation = if (vaultLocked && !colors.isDark) 1.dp else 0.dp,
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("vault_lock_toggle"),
@@ -246,14 +271,14 @@ fun VaultTopBar(
                     Icon(
                         imageVector = if (vaultLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                         contentDescription = stringResource(id = R.string.cd_vault_toggle),
-                        tint = if (vaultLocked) CreamBackground else InkPrimary,
+                        tint = pillFg,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (vaultLocked) "Offline" else "Hub On",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (vaultLocked) CreamBackground else InkPrimary,
+                        color = pillFg,
                     )
                 }
             }
@@ -261,23 +286,66 @@ fun VaultTopBar(
     }
 }
 
-/**
- * Renders chat text using the full ChatGPT/Gemini-style Markdown renderer (headings, bold/italic,
- * inline code pills, lists, blockquotes, tables, collapsible thinking blocks, and syntax code
- * blocks with one-tap Copy feedback).
- */
+@Composable
+fun PulsingStatusDot(
+    color: Color,
+    active: Boolean,
+    dotSize: Dp = 7.dp,
+    modifier: Modifier = Modifier,
+) {
+    val perf = LocalUiPerformanceProfile.current
+    val scale: Float
+    val alpha: Float
+    if (active && perf.allowShimmer) {
+        val infiniteTransition = rememberInfiniteTransition(label = "status_dot_pulse")
+        scale = infiniteTransition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dot_scale",
+        ).value
+        alpha = infiniteTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dot_alpha",
+        ).value
+    } else {
+        scale = 1f
+        alpha = 1f
+    }
+    Box(
+        modifier = modifier
+            .size(dotSize)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .background(color = color, shape = CircleShape),
+    )
+}
+
 @Composable
 fun CodeAwareMessageText(
     text: String,
-    textColor: androidx.compose.ui.graphics.Color,
+    textColor: Color,
     isUserBubble: Boolean = false,
     isStreaming: Boolean = false,
+    cacheKey: String? = null,
 ) {
     RichMarkdownMessage(
         text = text,
         textColor = textColor,
         isUserBubble = isUserBubble,
         isStreaming = isStreaming,
+        cacheKey = cacheKey,
     )
 }
 
@@ -286,21 +354,22 @@ fun OnboardingHardwareDialog(
     profile: HardwareProfile,
     onContinue: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     AlertDialog(
         onDismissRequest = onContinue,
-        containerColor = CardWhite,
+        containerColor = colors.card,
         shape = RoundedCornerShape(24.dp),
         icon = {
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .background(GunmetalBlack, CircleShape),
+                    .background(colors.actionBg, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Memory,
                     contentDescription = null,
-                    tint = CreamBackground,
+                    tint = colors.actionFg,
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -309,7 +378,7 @@ fun OnboardingHardwareDialog(
             Text(
                 text = "Hardware Scan Complete",
                 style = MaterialTheme.typography.titleLarge,
-                color = InkPrimary,
+                color = colors.inkPrimary,
             )
         },
         text = {
@@ -317,11 +386,11 @@ fun OnboardingHardwareDialog(
                 Text(
                     text = "LocalVault classified your Android device for safe offline inference with zero cloud tracking.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = SandSurface,
+                    color = colors.sandSurface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -331,22 +400,22 @@ fun OnboardingHardwareDialog(
                         Text(
                             text = "${profile.tier.label} · ${profile.tier.ramRange}",
                             style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
+                            color = colors.inkPrimary,
                         )
                         Text(
                             text = "Usable AI Budget: ${RamBudgetCalculator.formatBytes(profile.usableBudgetBytes)}",
                             style = MaterialTheme.typography.labelLarge,
-                            color = OptimalGreen,
+                            color = colors.optimalFg,
                         )
                         Text(
                             text = "Recommended: ${profile.tier.recommendedParams}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = SlateSecondary,
+                            color = colors.slateSecondary,
                         )
                         Text(
                             text = "CPU: ${profile.perfCores}P + ${profile.effCores}E cores · ${profile.primaryAbi}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MutedCaption,
+                            color = colors.mutedCaption,
                         )
                     }
                 }
@@ -368,30 +437,31 @@ fun GuardrailBlockedDialog(
     decision: RamGuardrailDecision,
     onDismiss: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardWhite,
+        containerColor = colors.card,
         shape = RoundedCornerShape(22.dp),
         icon = {
             Icon(
                 imageVector = Icons.Rounded.WarningAmber,
                 contentDescription = null,
-                tint = BlockedRed,
+                tint = colors.blockedFg,
             )
         },
         title = {
-            Text("Blocked by RAM Guardrail", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
+            Text("Blocked by RAM Guardrail", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(modelName, style = MaterialTheme.typography.titleMedium, color = InkPrimary)
-                Text(decision.explanation, style = MaterialTheme.typography.bodyMedium, color = SlateSecondary)
+                Text(modelName, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(decision.explanation, style = MaterialTheme.typography.bodyMedium, color = colors.slateSecondary)
                 if (!decision.recommendedAlternative.isNullOrBlank()) {
-                    Surface(shape = RoundedCornerShape(12.dp), color = SandSurface) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.sandSurface) {
                         Text(
                             text = decision.recommendedAlternative,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = InkPrimary,
+                            color = colors.inkPrimary,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
@@ -410,31 +480,32 @@ fun WatchdogRecoveryDialog(
     onSafeMode: () -> Unit,
     onClearAndRetry: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     AlertDialog(
         onDismissRequest = onSafeMode,
-        containerColor = CardWhite,
+        containerColor = colors.card,
         shape = RoundedCornerShape(22.dp),
         icon = {
             Icon(
                 imageVector = Icons.Rounded.WarningAmber,
                 contentDescription = null,
-                tint = RiskOrange,
+                tint = colors.riskFg,
             )
         },
         title = {
-            Text("Crash-Loop Recovered", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
+            Text("Crash-Loop Recovered", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Quarantined: ${quarantine.modelName}",
                     style = MaterialTheme.typography.titleMedium,
-                    color = InkPrimary,
+                    color = colors.inkPrimary,
                 )
                 Text(
                     text = quarantine.reason,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
             }
         },
@@ -443,8 +514,107 @@ fun WatchdogRecoveryDialog(
         },
         dismissButton = {
             TextButton(onClick = onClearAndRetry) {
-                Text("Clear Flag", color = GunmetalBlack)
+                Text("Clear Flag", color = colors.inkPrimary)
             }
         },
     )
+}
+
+@Composable
+fun ShimmerModelCard(modifier: Modifier = Modifier) {
+    val colors = VaultTheme.colors
+    val perf = LocalUiPerformanceProfile.current
+    val shimmerAlpha = if (perf.allowShimmer) {
+        val infinite = rememberInfiniteTransition(label = "hub_shimmer")
+        infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "shimmer_alpha",
+        ).value
+    } else {
+        0.55f
+    }
+    val placeholderColor = colors.sandSurface.copy(alpha = shimmerAlpha)
+    CreamCard(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.58f)
+                .height(18.dp)
+                .background(placeholderColor, RoundedCornerShape(6.dp)),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.84f)
+                .height(12.dp)
+                .background(placeholderColor, RoundedCornerShape(6.dp)),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .width(92.dp)
+                    .height(22.dp)
+                    .background(placeholderColor, RoundedCornerShape(999.dp)),
+            )
+            Box(
+                modifier = Modifier
+                    .width(68.dp)
+                    .height(22.dp)
+                    .background(placeholderColor, RoundedCornerShape(999.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+fun InlineErrorActionCard(
+    title: String,
+    message: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+    tertiaryLabel: String? = null,
+    onTertiary: (() -> Unit)? = null,
+) {
+    val colors = VaultTheme.colors
+    CreamCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = colors.blockedFg,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.blockedFg)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.slateSecondary)
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            GunmetalButton(
+                text = primaryLabel,
+                onClick = onPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            if (secondaryLabel != null && onSecondary != null) {
+                GunmetalOutlinedButton(
+                    text = secondaryLabel,
+                    onClick = onSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        if (tertiaryLabel != null && onTertiary != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(onClick = onTertiary, modifier = Modifier.align(Alignment.End)) {
+                Text(tertiaryLabel, color = colors.inkPrimary)
+            }
+        }
+    }
 }

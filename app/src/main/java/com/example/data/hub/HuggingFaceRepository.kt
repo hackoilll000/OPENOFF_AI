@@ -108,7 +108,7 @@ class HuggingFaceRepository(
             }
 
             val tagFilter = when {
-                categoryFilter == "All" && cleanedQuery.isNotBlank() -> null
+                (categoryFilter == "All" || categoryFilter == "Default") && cleanedQuery.isNotBlank() -> null
                 categoryFilter == "LLM" -> "gguf"
                 categoryFilter == "Code" -> "gguf"
                 categoryFilter == "Vision" -> "image-text-to-text"
@@ -116,6 +116,7 @@ class HuggingFaceRepository(
                 categoryFilter == "Audio" -> "automatic-speech-recognition"
                 categoryFilter == "TTS" -> "text-to-speech"
                 categoryFilter == "Image" -> "text-to-image"
+                categoryFilter == "Video" -> "text-to-video"
                 else -> "gguf"
             }
             val effectiveQuery = when {
@@ -126,6 +127,7 @@ class HuggingFaceRepository(
                 categoryFilter == "Audio" -> "whisper gguf"
                 categoryFilter == "TTS" -> "kokoro onnx"
                 categoryFilter == "Image" -> "sd lcm gguf"
+                categoryFilter == "Video" -> "ltx wan gguf"
                 else -> "qwen2.5 instruct gguf"
             }
             api.searchModels(

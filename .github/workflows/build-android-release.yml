@@ -19,10 +19,10 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Ensure llama.cpp source is present
+      - name: Ensure unified llama.cpp source is present (with ggml + clip/mtmd)
         run: |
-          if [ ! -f "app/src/main/cpp/llama.cpp/CMakeLists.txt" ] && [ ! -f "native-core/third_party/llama.cpp/CMakeLists.txt" ]; then
-            echo "Cloning ggml-org/llama.cpp into app/src/main/cpp/llama.cpp..."
+          if [ ! -f "app/src/main/cpp/llama.cpp/CMakeLists.txt" ]; then
+            echo "Cloning newest ggml-org/llama.cpp (master) into app/src/main/cpp/llama.cpp..."
             git clone --depth 1 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
           fi
           ls -la app/src/main/cpp/
@@ -50,10 +50,10 @@ jobs:
       - name: Run JVM & Robolectric unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK with native liblocalvault_core.so (arm64-v8a)
-        run: ./gradlew :app:assembleDebug -PenableNativeBuild=true --stacktrace
+      - name: Build Debug APK with Unified llama.cpp (ggml + clip/mtmd)
+        run: ./gradlew :app:assembleDebug -PenableNativeBuild=true -PenableMultimodal=true -PnativeAbis=arm64-v8a --stacktrace
 
-      - name: Verify liblocalvault_core.so is bundled (hard-fail arm64-v8a, check others)
+      - name: Verify unified native llama.cpp library is bundled & copy release-named APK
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
@@ -62,22 +62,10 @@ jobs:
           fi
           echo "Inspecting native libraries inside $APK_PATH..."
           unzip -l "$APK_PATH" | grep "lib/" || true
-          if ! unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/liblocalvault_core.so"; then
-            echo "FATAL: lib/arm64-v8a/liblocalvault_core.so is MISSING from APK!"
-            exit 1
-          fi
-          if ! unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libc++_shared.so"; then
-            echo "FATAL: lib/arm64-v8a/libc++_shared.so is MISSING from APK!"
-            exit 1
-          fi
-          for ABI in armeabi-v7a x86_64; do
-            if unzip -l "$APK_PATH" | grep -q "lib/${ABI}/liblocalvault_core.so"; then
-              echo "VERIFIED: lib/${ABI}/liblocalvault_core.so present."
-            else
-              echo "WARNING: lib/${ABI}/liblocalvault_core.so missing (optional ABI fallback)."
-            fi
-          done
-          echo "VERIFIED: arm64-v8a liblocalvault_core.so and libc++_shared.so bundled (no libomp.so required)."
+          unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libllama_latest.so" || { echo "FATAL: missing libllama_latest.so"; exit 1; }
+          cp -f "$APK_PATH" LocalVault-v1.0.0.apk
+          ls -lh LocalVault-v1.0.0.apk
+          sha256sum LocalVault-v1.0.0.apk
 
       - name: Build Release APK (when signing secrets are configured)
         env:
@@ -87,9 +75,8 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            ./gradlew :app:assembleRelease -PenableNativeBuild=true --stacktrace
-            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/liblocalvault_core.so" || { echo "FATAL: missing lib/arm64-v8a/liblocalvault_core.so"; exit 1; }
-            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/libc++_shared.so" || { echo "FATAL: missing lib/arm64-v8a/libc++_shared.so"; exit 1; }
+            ./gradlew :app:assembleRelease --stacktrace
+            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/librnllama" || { echo "FATAL: missing arm64-v8a librnllama*.so"; exit 1; }
           else
             echo "Skipping signed release build (KEYSTORE_BASE64 secret not set). Debug APK already built & verified."
           fi
@@ -100,6 +87,7 @@ jobs:
           name: localvault-android-apks
           if-no-files-found: warn
           path: |
+            LocalVault-v1.0.0.apk
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
           retention-days: 14

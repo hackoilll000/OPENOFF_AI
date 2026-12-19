@@ -1,0 +1,6 @@
+{
+  global:
+    Java_com_example_core_nativebridge_LlamaLatestBridge_*;
+  local:
+    *;
+};

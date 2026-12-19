@@ -27,4 +27,15 @@
     <string name="developer_credit_title">About LocalVault</string>
     <string name="developer_credit_body">Built by Ayush Mondal, a 14-year-old independent developer and YouTuber (TRB FireOps). This photo was clicked and the app was made on December 19, 2026.</string>
     <string name="cd_developer_photo">Photo of developer Ayush Mondal</string>
+    <string name="shortcut_new_chat_short">New Chat</string>
+    <string name="shortcut_new_chat_long">Start a new offline chat</string>
+    <string name="shortcut_models_short">Models</string>
+    <string name="shortcut_models_long">Browse and manage GGUF models</string>
+    <string name="shortcut_voice_short">Quick Voice</string>
+    <string name="shortcut_voice_long">Start voice input in chat</string>
+    <string name="widget_description">Quick launch LocalVault offline chat or open your model vault.</string>
+    <string name="widget_subtitle">100% Offline • Ready</string>
+    <string name="widget_action_ask">Ask AI</string>
+    <string name="download_action_pause">Pause</string>
+    <string name="download_action_cancel">Cancel</string>
 </resources>

@@ -25,17 +25,32 @@ class ModelDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_UPDATE
-        if (action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
+        when (action) {
+            ACTION_PAUSE -> {
+                DownloadActionBridge.onPause?.invoke(taskId)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CANCEL -> {
+                DownloadActionBridge.onCancel?.invoke(taskId)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
 
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.download_channel_name)
         val detail = intent?.getStringExtra(EXTRA_DETAIL) ?: "Preparing download…"
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
 
-        val notif = buildNotification(title, detail, progress)
+        val notif = buildNotification(title, detail, progress, taskId)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -69,13 +84,32 @@ class ModelDownloadService : Service() {
         }
     }
 
-    private fun buildNotification(title: String, detail: String, progress: Int): Notification {
+    private fun buildNotification(
+        title: String,
+        detail: String,
+        progress: Int,
+        taskId: String?,
+    ): Notification {
+        val piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        val pauseIntent = Intent(this, ModelDownloadService::class.java).apply {
+            action = ACTION_PAUSE
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        val cancelIntent = Intent(this, ModelDownloadService::class.java).apply {
+            action = ACTION_CANCEL
+            putExtra(EXTRA_TASK_ID, taskId)
+        }
+        val pausePending = android.app.PendingIntent.getService(this, 101, pauseIntent, piFlags)
+        val cancelPending = android.app.PendingIntent.getService(this, 102, cancelIntent, piFlags)
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
             .setContentText(detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .addAction(0, getString(R.string.download_action_pause), pausePending)
+            .addAction(0, getString(R.string.download_action_cancel), cancelPending)
         if (progress in 0..100) {
             builder.setProgress(100, progress, false)
         } else {
@@ -88,17 +122,27 @@ class ModelDownloadService : Service() {
         const val CHANNEL_ID = "localvault_downloads"
         const val NOTIFICATION_ID = 4102
         const val ACTION_UPDATE = "com.example.download.UPDATE"
+        const val ACTION_PAUSE = "com.example.download.PAUSE"
+        const val ACTION_CANCEL = "com.example.download.CANCEL"
         const val ACTION_STOP = "com.example.download.STOP"
         const val EXTRA_TITLE = "title"
         const val EXTRA_DETAIL = "detail"
         const val EXTRA_PROGRESS = "progress"
+        const val EXTRA_TASK_ID = "task_id"
 
-        fun update(context: Context, title: String, detail: String, progress: Int) {
+        fun update(
+            context: Context,
+            title: String,
+            detail: String,
+            progress: Int,
+            taskId: String? = null,
+        ) {
             val intent = Intent(context, ModelDownloadService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_DETAIL, detail)
                 putExtra(EXTRA_PROGRESS, progress)
+                if (taskId != null) putExtra(EXTRA_TASK_ID, taskId)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -116,4 +160,9 @@ class ModelDownloadService : Service() {
             runCatching { context.stopService(intent) }
         }
     }
+}
+
+object DownloadActionBridge {
+    @Volatile var onPause: ((String?) -> Unit)? = null
+    @Volatile var onCancel: ((String?) -> Unit)? = null
 }

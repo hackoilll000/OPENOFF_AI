@@ -13,24 +13,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,26 +38,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.hardware.RamBudgetCalculator
-import com.example.core.security.KeystoreManager
+import com.example.data.hub.GgufHeaderParser
+import com.example.data.hub.ModelRegistryPairing
 import com.example.data.local.InstalledModelEntity
+import com.example.domain.model.EnginePreference
+import com.example.domain.model.GgufModelRole
+import com.example.domain.model.InferenceConfig
 import com.example.domain.model.ModelArchEstimate
 import com.example.domain.model.RamGuardrailDecision
 import com.example.ui.components.CompatibilityPill
 import com.example.ui.components.CreamCard
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
+import com.example.ui.components.ModelSettingsSheet
 import com.example.ui.components.VaultTopBar
-import com.example.ui.theme.BlockedBg
-import com.example.ui.theme.BlockedRed
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalBg
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import java.util.Locale
 
 @Composable
@@ -74,33 +63,40 @@ fun VaultScreen(
     isModelLoading: Boolean,
     isBenchmarking: Boolean,
     vaultLocked: Boolean,
+    inferenceConfig: InferenceConfig,
+    recommendedMaxCtx: Int,
     onToggleVault: () -> Unit,
     onLoadModel: (InstalledModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
     onBenchmark: (InstalledModelEntity) -> Unit,
     onSaveSystemPrompt: (InstalledModelEntity, String) -> Unit,
+    onSaveEnginePreference: (InstalledModelEntity, EnginePreference) -> Unit = { _, _ -> },
+    onSaveInferenceConfig: (InferenceConfig) -> Unit,
     onDeleteModel: (InstalledModelEntity) -> Unit,
     onImportLocal: (Uri) -> Unit,
     onGoToHub: () -> Unit,
     evaluateFit: (Long, ModelArchEstimate?) -> RamGuardrailDecision,
 ) {
-    var editingPromptModel by remember { mutableStateOf<InstalledModelEntity?>(null) }
-    var promptDraft by remember { mutableStateOf("") }
+    val colors = VaultTheme.colors
+    var settingsModel by remember { mutableStateOf<InstalledModelEntity?>(null) }
 
     val safPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> if (uri != null) onImportLocal(uri) }
 
+    val (runnableModels, unpairedProjectors) = remember(installedModels) {
+        ModelRegistryPairing.partitionForRegistry(installedModels)
+    }
     val totalDiskBytes = remember(installedModels) { installedModels.sumOf { it.sizeBytes } }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CreamBackground),
+            .background(colors.background),
     ) {
         VaultTopBar(
             title = "Vault",
-            subtitle = "${installedModels.size} installed · ${RamBudgetCalculator.formatBytes(totalDiskBytes)} used",
+            subtitle = "${runnableModels.size} runnable · ${RamBudgetCalculator.formatBytes(totalDiskBytes)} used",
             vaultLocked = vaultLocked,
             onToggleVault = onToggleVault,
             trailingAction = {
@@ -108,7 +104,7 @@ fun VaultScreen(
                     Icon(
                         imageVector = Icons.Outlined.FolderOpen,
                         contentDescription = stringResource(id = R.string.cd_import_local),
-                        tint = GunmetalBlack,
+                        tint = colors.inkPrimary,
                     )
                 }
             },
@@ -119,19 +115,19 @@ fun VaultScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (installedModels.isEmpty()) {
+            if (runnableModels.isEmpty() && unpairedProjectors.isEmpty()) {
                 item {
                     CreamCard(padding = PaddingValues(24.dp)) {
                         Text(
                             text = "No Models in Vault Yet",
                             style = MaterialTheme.typography.titleLarge,
-                            color = InkPrimary,
+                            color = colors.inkPrimary,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Download an open-source GGUF model from Hub or import an existing local model file directly from your Android storage.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = SlateSecondary,
+                            color = colors.slateSecondary,
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -149,9 +145,13 @@ fun VaultScreen(
                     }
                 }
             } else {
-                items(installedModels, key = { it.id }) { model ->
+                items(runnableModels, key = { it.id }) { model ->
                     val isLoaded = model.id == loadedModelId
                     val isQuarantined = model.id in quarantinedIds
+                    val role = GgufModelRole.fromKey(model.modelRole)
+                    val isSplit = GgufHeaderParser.isSplitGgufFileName(model.fileName) || role == GgufModelRole.SPLIT_SHARD
+                    val isAudioTts = role == GgufModelRole.AUDIO_TTS
+                    val hasPairedMmproj = !model.pairedMmprojPath.isNullOrBlank()
                     val decision = evaluateFit(
                         model.sizeBytes,
                         ModelArchEstimate(
@@ -174,20 +174,23 @@ fun VaultScreen(
                                 Text(
                                     text = model.displayName,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = InkPrimary,
+                                    color = colors.inkPrimary,
                                 )
                                 Text(
-                                    text = "${model.quantLabel} · ${RamBudgetCalculator.formatBytes(model.sizeBytes)} · ${model.modality}",
+                                    text = buildString {
+                                        append("${model.quantLabel} · ${RamBudgetCalculator.formatBytes(model.sizeBytes)} · ${role.badgeLabel}")
+                                        if (hasPairedMmproj) append(" + mmproj")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MutedCaption,
+                                    color = colors.mutedCaption,
                                 )
                             }
                             if (isLoaded) {
-                                Surface(shape = RoundedCornerShape(999.dp), color = OptimalBg) {
+                                Surface(shape = RoundedCornerShape(999.dp), color = colors.optimalBg) {
                                     Text(
-                                        text = "ACTIVE",
+                                        text = if (model.isEmbeddingModel) "EMBED" else "ACTIVE",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = OptimalGreen,
+                                        color = colors.optimalFg,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
@@ -196,13 +199,49 @@ fun VaultScreen(
                             }
                         }
 
+                        if (hasPairedMmproj) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(shape = RoundedCornerShape(8.dp), color = colors.optimalBg) {
+                                Text(
+                                    text = "Vision + Projector auto-paired (mmproj attached automatically on load)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.optimalFg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
+                        if (model.isEmbeddingModel || role == GgufModelRole.EMBEDDING) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(shape = RoundedCornerShape(8.dp), color = colors.sandSurface) {
+                                Text(
+                                    text = "Embedding / Reranker · Routed with embeddings=true (chat disabled)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.slateSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
+                        if (isSplit) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(shape = RoundedCornerShape(8.dp), color = colors.riskBg) {
+                                Text(
+                                    text = "Split GGUF shard — download a single merged GGUF file instead",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.riskFg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
                         if (isQuarantined) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Surface(shape = RoundedCornerShape(8.dp), color = BlockedBg) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = colors.blockedBg) {
                                 Text(
                                     text = "Quarantined after previous OOM kill — use Safe Mode",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BlockedRed,
+                                    color = colors.blockedFg,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
@@ -211,14 +250,15 @@ fun VaultScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = SandSurface,
+                            color = colors.sandSurface,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
+                                val engineTag = EnginePreference.fromKey(model.enginePreference).shortLabel
                                 Text(
-                                    text = "Arch: ${model.architecture} · ctx ${model.contextLength} · Template: ${model.chatTemplate}",
+                                    text = "Arch: ${model.architecture} · ctx ${model.contextLength} · Engine: $engineTag · Template: ${model.chatTemplate}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SlateSecondary,
+                                    color = colors.slateSecondary,
                                 )
                                 if (model.lastBenchmarkDecodeTps > 0.0) {
                                     Text(
@@ -230,7 +270,7 @@ fun VaultScreen(
                                             model.lastBenchmarkTtftMs,
                                         ),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = OptimalGreen,
+                                        color = colors.optimalFg,
                                     )
                                 }
                             }
@@ -251,29 +291,72 @@ fun VaultScreen(
                                 )
                             } else {
                                 GunmetalButton(
-                                    text = if (isModelLoading) "Loading…" else "Load",
-                                    enabled = !isModelLoading && !isBenchmarking,
+                                    text = when {
+                                        isModelLoading -> "Loading…"
+                                        isSplit -> "Blocked"
+                                        isAudioTts -> "Audio Only"
+                                        model.isEmbeddingModel -> "Load Embed"
+                                        else -> "Load"
+                                    },
+                                    enabled = !isModelLoading && !isBenchmarking && !isSplit && !isAudioTts,
                                     onClick = { onLoadModel(model) },
                                     modifier = Modifier.weight(1f).testTag("vault_load_btn"),
                                 )
                             }
                             GunmetalOutlinedButton(
                                 text = if (isBenchmarking) "Running…" else "Bench",
-                                enabled = !isBenchmarking && !isModelLoading,
+                                enabled = !isBenchmarking && !isModelLoading && !isSplit && !isAudioTts && !model.isEmbeddingModel,
                                 onClick = { onBenchmark(model) },
                                 modifier = Modifier.weight(1f),
                             )
                             IconButton(
-                                onClick = {
-                                    promptDraft = if (model.systemPromptEncrypted.isBlank()) ""
-                                    else KeystoreManager.decrypt(model.systemPromptEncrypted)
-                                    editingPromptModel = model
-                                },
+                                onClick = { settingsModel = model },
+                                modifier = Modifier.testTag("vault_model_settings_btn"),
                             ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Edit system prompt", tint = GunmetalBlack)
+                                Icon(Icons.Outlined.Tune, contentDescription = "Model settings", tint = colors.inkPrimary)
                             }
                             IconButton(onClick = { onDeleteModel(model) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete model", tint = BlockedRed)
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete model", tint = colors.blockedFg)
+                            }
+                        }
+                    }
+                }
+
+                // Standalone unpaired vision projectors — hidden from runnable Load list so they never crash llama_model_load_from_file.
+                if (unpairedProjectors.isNotEmpty()) {
+                    item(key = "unpaired_mmproj_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Vision Projectors (Auto-Pair Pending)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.slateSecondary,
+                        )
+                    }
+                    items(unpairedProjectors, key = { "mmproj_${it.id}" }) { proj ->
+                        CreamCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = proj.fileName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = "mmproj (${RamBudgetCalculator.formatBytes(proj.sizeBytes)}) — download its base VLM model to auto-pair & run.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedCaption,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteModel(proj) },
+                                    modifier = Modifier.testTag("vault_delete_mmproj_${proj.id}"),
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete vision projector", tint = colors.blockedFg)
+                                }
                             }
                         }
                     }
@@ -283,38 +366,17 @@ fun VaultScreen(
         }
     }
 
-    editingPromptModel?.let { target ->
-        AlertDialog(
-            onDismissRequest = { editingPromptModel = null },
-            containerColor = CardWhite,
-            title = { Text("Persona / System Prompt", style = MaterialTheme.typography.titleLarge, color = InkPrimary) },
-            text = {
-                Column {
-                    Text(target.displayName, style = MaterialTheme.typography.labelLarge, color = SlateSecondary)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = promptDraft,
-                        onValueChange = { promptDraft = it },
-                        placeholder = { Text("Enter encrypted custom instructions…") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                GunmetalButton(
-                    text = "Save",
-                    onClick = {
-                        onSaveSystemPrompt(target, promptDraft)
-                        editingPromptModel = null
-                    },
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { editingPromptModel = null }) {
-                    Text("Cancel", color = GunmetalBlack)
-                }
-            },
+    settingsModel?.let { target ->
+        ModelSettingsSheet(
+            model = target,
+            config = inferenceConfig,
+            liveMetadata = null,
+            activeStopSequences = emptyList(),
+            recommendedMaxCtx = recommendedMaxCtx,
+            onDismiss = { settingsModel = null },
+            onSaveConfig = onSaveInferenceConfig,
+            onSaveModelSystemPrompt = onSaveSystemPrompt,
+            onSaveModelEnginePreference = onSaveEnginePreference,
         )
     }
 }

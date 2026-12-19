@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -7,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,6 +18,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -52,11 +56,14 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,36 +72,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.audio.UiSoundEffects
+import com.example.core.feedback.FeedbackController
+import com.example.core.nativebridge.LlamaEngine
+import com.example.core.performance.LocalUiPerformanceProfile
+import com.example.core.performance.UiPerformanceProfile
+import com.example.domain.model.AppAppearanceConfig
 import com.example.ui.components.GuardrailBlockedDialog
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
 import com.example.ui.components.InteractiveTutorialOverlay
-import com.example.ui.components.StartupLoadingOverlay
 import com.example.ui.components.WatchdogRecoveryDialog
+import com.example.ui.components.WhatsNewSheet
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HubScreen
 import com.example.ui.screens.SettingsMonitorScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.VaultScreen
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.AppThemeEngine
 import com.example.ui.theme.LocalVaultTheme
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.example.widget.LocalVaultWidgetProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 private enum class LocalVaultTab(
@@ -111,52 +123,120 @@ private enum class LocalVaultTab(
 }
 
 class MainActivity : ComponentActivity() {
+
+    private val pendingNavTab = MutableStateFlow<LocalVaultTab?>(null)
+    private var activeVm: MainViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android 12+ SplashScreen API with crisp <= 220ms fade-out (matte Gunmetal Cream, zero white flash)
+        val splash = installSplashScreen()
+        splash.setOnExitAnimationListener { splashViewProvider ->
+            runCatching {
+                splashViewProvider.view.animate()
+                    .alpha(0f)
+                    .setDuration(200L)
+                    .withEndAction { splashViewProvider.remove() }
+                    .start()
+            }.onFailure { splashViewProvider.remove() }
+        }
+
         super.onCreate(savedInstanceState)
+
         runCatching {
-            enableEdgeToEdge(
-                statusBarStyle = SystemBarStyle.light(
-                    android.graphics.Color.TRANSPARENT,
-                    android.graphics.Color.TRANSPARENT,
-                ),
-                navigationBarStyle = SystemBarStyle.light(
-                    android.graphics.Color.TRANSPARENT,
-                    android.graphics.Color.TRANSPARENT,
-                ),
-            )
+            val darkStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            enableEdgeToEdge(statusBarStyle = darkStyle, navigationBarStyle = darkStyle)
         }
 
         val initResult = runCatching {
             ViewModelProvider(this)[MainViewModel::class.java]
         }
+        activeVm = initResult.getOrNull()
+        handleIncomingIntent(intent, activeVm)
 
         val previousCrashFile = runCatching { File(filesDir, LocalVaultApplication.CRASH_LOG_FILE) }.getOrNull()
         val previousCrash = previousCrashFile?.takeIf { it.exists() }?.runCatching { readText() }?.getOrNull()
 
         setContent {
-            LocalVaultTheme {
-                var dismissedCrash by remember { mutableStateOf(false) }
-                val vm = initResult.getOrNull()
-                if (vm == null) {
-                    val err = initResult.exceptionOrNull()
-                    CrashDiagnosticScreen(
-                        title = "Startup Diagnostic",
-                        trace = "${err?.javaClass?.name}: ${err?.message}\n\n${err?.stackTraceToString().orEmpty()}",
-                        onContinue = { recreate() },
-                        continueLabel = "Retry Launch",
-                    )
-                } else if (!previousCrash.isNullOrBlank() && !dismissedCrash) {
-                    CrashDiagnosticScreen(
-                        title = "Previous Crash Log",
-                        trace = previousCrash,
-                        onContinue = {
-                            runCatching { previousCrashFile?.delete() }
-                            dismissedCrash = true
-                        },
-                        continueLabel = "Clear & Open App",
-                    )
-                } else {
-                    LocalVaultApp(viewModel = vm)
+            val vm = initResult.getOrNull()
+            val appSettingsState = vm?.settings?.collectAsStateWithLifecycle()
+            val appearance = appSettingsState?.value?.appearance ?: AppAppearanceConfig()
+            val perfSnapshot by UiPerformanceProfile.state.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDarkNow = AppThemeEngine.isDarkForMode(appearance.themeMode, systemDark)
+
+            LaunchedEffect(isDarkNow) {
+                runCatching {
+                    val style = if (isDarkNow) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
+            }
+
+            CompositionLocalProvider(LocalUiPerformanceProfile provides perfSnapshot) {
+                LocalVaultTheme(appearance = appearance) {
+                    var dismissedCrash by remember { mutableStateOf(false) }
+                    if (vm == null) {
+                        val err = initResult.exceptionOrNull()
+                        CrashDiagnosticScreen(
+                            title = "Startup Diagnostic",
+                            trace = "${err?.javaClass?.name}: ${err?.message}\n\n${err?.stackTraceToString().orEmpty()}",
+                            onContinue = { recreate() },
+                            continueLabel = "Retry Launch",
+                        )
+                    } else if (!previousCrash.isNullOrBlank() && !dismissedCrash) {
+                        CrashDiagnosticScreen(
+                            title = "Previous Crash Log",
+                            trace = previousCrash,
+                            onContinue = {
+                                runCatching { previousCrashFile?.delete() }
+                                dismissedCrash = true
+                            },
+                            continueLabel = "Clear & Open App",
+                        )
+                    } else {
+                        LocalVaultApp(
+                            viewModel = vm,
+                            pendingNavTab = pendingNavTab,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, activeVm)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, vm: MainViewModel?) {
+        if (intent == null || vm == null) return
+        when (intent.action) {
+            LocalVaultWidgetProvider.ACTION_NEW_CHAT -> {
+                vm.createNewChat()
+                pendingNavTab.value = LocalVaultTab.CHAT
+            }
+            LocalVaultWidgetProvider.ACTION_OPEN_MODELS -> {
+                pendingNavTab.value = LocalVaultTab.HUB
+            }
+            LocalVaultWidgetProvider.ACTION_QUICK_VOICE -> {
+                pendingNavTab.value = LocalVaultTab.CHAT
+                vm.triggerQuickVoice()
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!shared.isNullOrBlank()) {
+                        vm.setSharedIncomingText(shared)
+                        pendingNavTab.value = LocalVaultTab.CHAT
+                    }
                 }
             }
         }
@@ -164,7 +244,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
-            com.example.core.nativebridge.LlamaEngine.stopGeneration()
+            LlamaEngine.stopGeneration()
             com.example.core.nativebridge.NativeEngineBridge.cancelActive()
         }
         super.onDestroy()
@@ -178,32 +258,33 @@ private fun CrashDiagnosticScreen(
     onContinue: () -> Unit,
     continueLabel: String,
 ) {
+    val colors = VaultTheme.colors
     val clipboard = LocalClipboardManager.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CreamBackground)
+            .background(colors.background)
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = CardWhite,
-            border = BorderStroke(1.dp, HairlineBorder),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(title, style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
+                Text(title, style = MaterialTheme.typography.headlineMedium, color = colors.inkPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     "Stored locally only (zero telemetry). Share or clear below.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SandSurface,
+                    color = colors.sandSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(220.dp),
@@ -211,7 +292,7 @@ private fun CrashDiagnosticScreen(
                     Text(
                         text = trace.take(4000),
                         style = MaterialTheme.typography.labelSmall,
-                        color = InkPrimary,
+                        color = colors.inkPrimary,
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
                             .padding(12.dp),
@@ -237,29 +318,59 @@ private fun CrashDiagnosticScreen(
 }
 
 @Composable
-private fun LocalVaultApp(viewModel: MainViewModel) {
+private fun LocalVaultApp(
+    viewModel: MainViewModel,
+    pendingNavTab: MutableStateFlow<LocalVaultTab?>,
+) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val perf = LocalUiPerformanceProfile.current
     val profile by viewModel.hardwareProfile.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
     val studioArtifacts by viewModel.studioArtifacts.collectAsStateWithLifecycle()
     val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val hubState by viewModel.hubState.collectAsStateWithLifecycle()
+    val colors = VaultTheme.colors
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
     val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val sessions by viewModel.chatSessions.collectAsStateWithLifecycle()
+    val liveGgufMeta by viewModel.activeGgufMetadata.collectAsStateWithLifecycle()
+    val activeStopSeqs by viewModel.activeStopSequences.collectAsStateWithLifecycle()
     val quarantinedAlert by viewModel.quarantinedAlert.collectAsStateWithLifecycle()
     val quarantinedIds by viewModel.quarantinedIds.collectAsStateWithLifecycle()
     val guardrailDecision by viewModel.lastGuardrailDecision.collectAsStateWithLifecycle()
     val isBenchmarking by viewModel.isBenchmarking.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val undoDeletedChat by viewModel.undoDeletedChat.collectAsStateWithLifecycle()
+    val sharedIncomingText by viewModel.sharedIncomingText.collectAsStateWithLifecycle()
+    val quickVoiceTrigger by viewModel.quickVoiceTrigger.collectAsStateWithLifecycle()
     val liveNativeMetrics by viewModel.liveNativeMetrics.collectAsStateWithLifecycle()
     val nativeCaps by viewModel.nativeCapabilities.collectAsStateWithLifecycle()
     val nativeDiagnosticError by viewModel.nativeDiagnosticError.collectAsStateWithLifecycle()
+    val requestedTab by pendingNavTab.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(LocalVaultTab.CHAT) }
-    var showSplashLoader by rememberSaveable { mutableStateOf(true) }
     var forceReplayTutorial by rememberSaveable { mutableStateOf(false) }
+    var showWhatsNew by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Switch tab from launcher shortcuts, widget taps, or ACTION_SEND share intents
+    LaunchedEffect(requestedTab) {
+        requestedTab?.let { target ->
+            currentTab = target
+            pendingNavTab.value = null
+        }
+    }
+
+    // One-time "What's New" sheet after app upgrade (only for returning users)
+    LaunchedEffect(settings.onboardingDone, settings.lastSeenVersionCode) {
+        if (settings.onboardingDone && settings.lastSeenVersionCode in 1 until BuildConfig.VERSION_CODE) {
+            showWhatsNew = true
+        } else if (settings.onboardingDone && settings.lastSeenVersionCode == 0) {
+            viewModel.markWhatsNewSeen(BuildConfig.VERSION_CODE)
+        }
+    }
 
     LaunchedEffect(toast) {
         val msg = toast ?: return@LaunchedEffect
@@ -267,20 +378,35 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
         viewModel.consumeToast()
     }
 
+    // 5-second Undo Snackbar after deleting a conversation
+    LaunchedEffect(undoDeletedChat) {
+        val pending = undoDeletedChat ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${pending.title.take(24)}\"",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.restoreDeletedChat()
+        } else {
+            viewModel.dismissUndoDeletedChat()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(CreamBackground)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(colors.background)) {
             val useRail = maxWidth >= 680.dp
 
             Scaffold(
-                containerColor = CreamBackground,
+                containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
                     if (!useRail) {
                         Column {
-                            HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+                            HorizontalDivider(thickness = 1.dp, color = colors.border)
                             NavigationBar(
-                                containerColor = CardWhite,
+                                containerColor = colors.card,
                                 tonalElevation = 0.dp,
                                 windowInsets = WindowInsets.navigationBars,
                             ) {
@@ -290,23 +416,33 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                         selected = selected,
                                         onClick = {
                                             if (currentTab != tab) {
+                                                FeedbackController.onToggle(view)
                                                 UiSoundEffects.playSoftTick(context)
                                                 currentTab = tab
                                             }
                                         },
                                         icon = {
+                                            val iconScale by animateFloatAsState(
+                                                targetValue = if (selected && perf.allowSprings) 1.08f else 1f,
+                                                animationSpec = perf.floatPressSpec(),
+                                                label = "nav_icon_scale_${tab.name}",
+                                            )
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                                 contentDescription = stringResource(id = tab.labelRes),
+                                                modifier = Modifier.graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                },
                                             )
                                         },
                                         label = { Text(stringResource(id = tab.labelRes), maxLines = 1) },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = CreamBackground,
-                                            selectedTextColor = InkPrimary,
-                                            indicatorColor = GunmetalBlack,
-                                            unselectedIconColor = SlateSecondary,
-                                            unselectedTextColor = SlateSecondary,
+                                            selectedIconColor = colors.actionFg,
+                                            selectedTextColor = colors.inkPrimary,
+                                            indicatorColor = colors.actionBg,
+                                            unselectedIconColor = colors.slateSecondary,
+                                            unselectedTextColor = colors.slateSecondary,
                                         ),
                                         modifier = Modifier.testTag(tab.tag),
                                     )
@@ -323,7 +459,7 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                 ) {
                     if (useRail) {
                         NavigationRail(
-                            containerColor = CardWhite,
+                            containerColor = colors.card,
                             modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
                         ) {
                             LocalVaultTab.entries.forEach { tab ->
@@ -332,6 +468,7 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                     selected = selected,
                                     onClick = {
                                         if (currentTab != tab) {
+                                            FeedbackController.onToggle(view)
                                             UiSoundEffects.playSoftTick(context)
                                             currentTab = tab
                                         }
@@ -344,11 +481,11 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                     },
                                     label = { Text(stringResource(id = tab.labelRes)) },
                                     colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = CreamBackground,
-                                        selectedTextColor = InkPrimary,
-                                        indicatorColor = GunmetalBlack,
-                                        unselectedIconColor = SlateSecondary,
-                                        unselectedTextColor = SlateSecondary,
+                                        selectedIconColor = colors.actionFg,
+                                        selectedTextColor = colors.inkPrimary,
+                                        indicatorColor = colors.actionBg,
+                                        unselectedIconColor = colors.slateSecondary,
+                                        unselectedTextColor = colors.slateSecondary,
                                     ),
                                     modifier = Modifier.testTag(tab.tag),
                                 )
@@ -360,8 +497,15 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                         targetState = currentTab,
                         transitionSpec = {
                             val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { dir * (it / 10) }) togetherWith
-                                (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { -dir * (it / 10) })
+                            val dur = perf.transitionMs
+                            if (perf.allowSprings) {
+                                (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(dur, easing = FastOutSlowInEasing)) { dir * (it / 12) }) togetherWith
+                                    (fadeOut(tween(dur / 2 + 20, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(dur / 2 + 40, easing = FastOutSlowInEasing)) { -dir * (it / 12) })
+                            } else {
+                                fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                            }
                         },
                         modifier = Modifier.weight(1f).fillMaxSize(),
                         label = "tab_transition",
@@ -369,11 +513,20 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                         when (tab) {
                             LocalVaultTab.CHAT -> ChatScreen(
                                 messages = messages,
+                                sessions = sessions,
+                                pinnedSessionIds = settings.pinnedSessionIds,
+                                savedDraft = settings.sessionDrafts[chatState.sessionId].orEmpty(),
+                                sharedIncomingText = sharedIncomingText,
+                                quickVoiceTrigger = quickVoiceTrigger,
                                 chatState = chatState,
                                 installedModels = installedModels,
                                 activeModelId = chatState.loadedModelId ?: settings.activeModelId,
                                 vaultLocked = settings.vaultLocked,
                                 thinkingMode = settings.inferenceConfig.thinkingMode,
+                                inferenceConfig = settings.inferenceConfig,
+                                liveGgufMetadata = liveGgufMeta,
+                                activeStopSequences = activeStopSeqs,
+                                recommendedMaxCtx = LlamaEngine.recommendedMaxCtx(profile.totalRamBytes, profile.availableRamBytes),
                                 hasNativeEngine = nativeCaps.hasLlama,
                                 liveMetrics = liveNativeMetrics,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
@@ -383,6 +536,20 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                     )
                                 },
                                 onSelectModel = viewModel::loadModel,
+                                onSaveInferenceConfig = viewModel::updateInferenceConfig,
+                                onSaveModelSystemPrompt = viewModel::updateModelSystemPrompt,
+                                onSaveModelEnginePreference = viewModel::updateModelEnginePreference,
+                                onNewChat = viewModel::createNewChat,
+                                onSelectSession = viewModel::selectChatSession,
+                                onRenameSession = viewModel::renameChatSession,
+                                onTogglePinSession = viewModel::togglePinSession,
+                                onDeleteSession = viewModel::deleteChatSession,
+                                onExportSession = viewModel::exportChatSession,
+                                onSaveDraft = viewModel::saveDraft,
+                                onConsumeSharedText = viewModel::consumeSharedIncomingText,
+                                onConsumeQuickVoice = viewModel::consumeQuickVoiceTrigger,
+                                onRegenerateLast = viewModel::regenerateLastResponse,
+                                onEditMessage = viewModel::editAndResendMessage,
                                 onAttachImage = viewModel::attachImage,
                                 onSend = viewModel::sendMessage,
                                 onStop = viewModel::stopGeneration,
@@ -395,8 +562,20 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                 artifacts = studioArtifacts,
                                 vaultLocked = settings.vaultLocked,
                                 hasStableDiffusion = nativeCaps.hasStableDiffusion,
+                                installedModels = installedModels,
+                                downloadTasks = downloadTasks,
+                                resolvingPresetKey = hubState.resolvingPresetKey,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
                                 onGenerate = viewModel::requestStudioGeneration,
+                                onDownloadPreset = viewModel::downloadRecommendedPreset,
+                                onPauseDownload = viewModel::pauseDownload,
+                                onRetryDownload = viewModel::retryDownload,
+                                onCancelDownload = viewModel::cancelDownload,
+                                onOpenVault = { currentTab = LocalVaultTab.VAULT },
+                                onOpenHubForModel = { categoryKey, query ->
+                                    viewModel.openHubForRecommendation(categoryKey, query)
+                                    currentTab = LocalVaultTab.HUB
+                                },
                             )
 
                             LocalVaultTab.HUB -> HubScreen(
@@ -412,12 +591,15 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                 onToggleRepo = viewModel::toggleRepoExpansion,
                                 onInspectHeader = viewModel::inspectRemoteGguf,
                                 onDownload = viewModel::startDownload,
+                                onDownloadPreset = viewModel::downloadRecommendedPreset,
                                 onRetryDownload = viewModel::retryDownload,
                                 onPauseDownload = viewModel::pauseDownload,
                                 onCancelDownload = viewModel::cancelDownload,
                                 onDismissDownload = viewModel::dismissDownload,
                                 onImportLocalUri = viewModel::importLocalModel,
                                 onOpenVault = { currentTab = LocalVaultTab.VAULT },
+                                onOpenSettings = { currentTab = LocalVaultTab.MONITOR },
+                                onBrowsePreset = viewModel::openHubForRecommendation,
                                 evaluateFit = viewModel::evaluateModelFit,
                             )
 
@@ -428,11 +610,15 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                 isModelLoading = chatState.isModelLoading,
                                 isBenchmarking = isBenchmarking,
                                 vaultLocked = settings.vaultLocked,
+                                inferenceConfig = settings.inferenceConfig,
+                                recommendedMaxCtx = LlamaEngine.recommendedMaxCtx(profile.totalRamBytes, profile.availableRamBytes),
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
                                 onLoadModel = viewModel::loadModel,
                                 onUnloadModel = viewModel::unloadModel,
                                 onBenchmark = viewModel::runBenchmark,
                                 onSaveSystemPrompt = viewModel::updateModelSystemPrompt,
+                                onSaveEnginePreference = viewModel::updateModelEnginePreference,
+                                onSaveInferenceConfig = viewModel::updateInferenceConfig,
                                 onDeleteModel = viewModel::deleteModel,
                                 onImportLocal = viewModel::importLocalModel,
                                 onGoToHub = { currentTab = LocalVaultTab.HUB },
@@ -450,6 +636,11 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
                                 onSetProMode = viewModel::setProMode,
                                 onSetUseVulkanGpu = viewModel::setUseVulkanGpu,
                                 onSetPowerMode = viewModel::setPowerMode,
+                                onSetThemeMode = viewModel::setThemeMode,
+                                onUpdateAppearance = viewModel::updateAppearance,
+                                onResetAppearance = viewModel::resetAppearanceToDefault,
+                                onSetHapticsEnabled = viewModel::setHapticsEnabled,
+                                onSetSoundSettings = viewModel::setSoundSettings,
                                 onSaveHfToken = viewModel::saveHfToken,
                                 onUpdateConfig = viewModel::updateInferenceConfig,
                                 onWipeChats = viewModel::wipeChatsOnly,
@@ -465,31 +656,41 @@ private fun LocalVaultApp(viewModel: MainViewModel) {
             }
         }
 
-        // Premium animated startup loader + soft chime
+        // Concise 3-step skippable onboarding (first launch or Replay from Monitor)
         AnimatedVisibility(
-            visible = showSplashLoader,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(380)),
-        ) {
-            StartupLoadingOverlay(
-                onFinished = { showSplashLoader = false },
-            )
-        }
-
-        // Step-by-step tutorial explaining every button (first launch or Replay from Monitor)
-        AnimatedVisibility(
-            visible = !showSplashLoader && (!settings.onboardingDone || forceReplayTutorial),
-            enter = fadeIn(tween(260)),
-            exit = fadeOut(tween(260)),
+            visible = !settings.onboardingDone || forceReplayTutorial,
+            enter = fadeIn(tween(perf.transitionMs)),
+            exit = fadeOut(tween(perf.transitionMs)),
         ) {
             InteractiveTutorialOverlay(
                 profile = profile,
+                appearance = settings.appearance,
+                onUpdateAppearance = viewModel::updateAppearance,
+                onDownloadStarterModel = { starterFile ->
+                    if (settings.vaultLocked) viewModel.setVaultLocked(false)
+                    viewModel.startDownload(starterFile)
+                    forceReplayTutorial = false
+                    viewModel.completeOnboarding()
+                    viewModel.markWhatsNewSeen(BuildConfig.VERSION_CODE)
+                    currentTab = LocalVaultTab.HUB
+                },
                 onFinish = {
                     forceReplayTutorial = false
                     viewModel.completeOnboarding()
+                    viewModel.markWhatsNewSeen(BuildConfig.VERSION_CODE)
                 },
             )
         }
+    }
+
+    if (showWhatsNew) {
+        WhatsNewSheet(
+            versionName = BuildConfig.VERSION_NAME,
+            onDismiss = {
+                showWhatsNew = false
+                viewModel.markWhatsNewSeen(BuildConfig.VERSION_CODE)
+            },
+        )
     }
 
     quarantinedAlert?.let { alert ->

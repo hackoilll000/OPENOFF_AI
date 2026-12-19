@@ -24,6 +24,12 @@ data class InstalledModelEntity(
     val lastBenchmarkPrefillTps: Double = 0.0,
     val lastBenchmarkDecodeTps: Double = 0.0,
     val lastBenchmarkTtftMs: Double = 0.0,
+    val enginePreference: String = "auto",
+    val modelRole: String = "TEXT_LLM",
+    val pairedMmprojPath: String? = null,
+    val pairedMmprojId: String? = null,
+    val expectedSizeBytes: Long = 0L,
+    val isEmbeddingModel: Boolean = false,
     val installedAtEpochMs: Long = System.currentTimeMillis(),
 )
 

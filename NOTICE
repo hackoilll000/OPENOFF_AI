@@ -1,0 +1,52 @@
+LocalVault
+Copyright (c) 2026 Ayush Mondal (YouTube: TRB FireOps)
+Created: December 19, 2026
+Application ID: com.aistudio.localvault.qzrmxk
+
+Sole Creator & Copyright Holder:
+  Ayush Mondal (Age 14)
+  YouTube Channel: TRB FireOps
+
+Original LocalVault code, UI/UX design, branding, documentation, and creator
+assets are protected under the All Rights Reserved terms in LICENSE. Unauthorized
+copying, cloning, rebranding, redistribution, or commercial sale is prohibited
+without prior written permission from Ayush Mondal.
+
+===============================================================================
+THIRD-PARTY OPEN-SOURCE ATTRIBUTIONS
+===============================================================================
+
+LocalVault builds upon the following open-source libraries. Each library
+remains the property of its respective authors and is governed by its upstream
+license:
+
+1. llama.cpp / ggml
+   Copyright (c) The ggml authors
+   License: MIT License
+   https://github.com/ggml-org/llama.cpp
+
+2. llamacpp-kotlin (io.github.ljcamargo:llamacpp-kotlin)
+   Android Kotlin bindings for llama.cpp
+   License: MIT License / see upstream repository
+
+3. AndroidX, Jetpack Compose & Material 3
+   Copyright (c) The Android Open Source Project
+   License: Apache License 2.0
+
+4. Kotlin & Kotlinx Coroutines / Serialization
+   Copyright (c) JetBrains s.r.o.
+   License: Apache License 2.0
+
+5. OkHttp, Retrofit & Moshi
+   Copyright (c) Square, Inc.
+   License: Apache License 2.0
+
+6. Coil (Compose Image Loading)
+   Copyright (c) Coil Contributors
+   License: Apache License 2.0
+
+7. Hugging Face Hub Models (User-Downloaded Only)
+   Model weights downloaded inside LocalVault are NOT bundled in the APK and
+   remain subject to each model author's individual license (e.g., Apache 2.0,
+   MIT, Llama Community License, Qwen License, Gemma Terms of Use). Users are
+   responsible for reviewing model licenses before commercial or public use.

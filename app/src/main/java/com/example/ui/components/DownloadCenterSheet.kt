@@ -52,18 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.data.download.DownloadStatus
 import com.example.data.download.DownloadTaskState
-import com.example.ui.theme.BlockedBg
-import com.example.ui.theme.BlockedRed
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalBg
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import java.util.Locale
 
 /**
@@ -81,6 +70,7 @@ fun PinnedDownloadBanner(
     onDismiss: (String) -> Unit,
     onOpenVault: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     val featured = tasks.firstOrNull { it.isActive }
         ?: tasks.firstOrNull { it.status == DownloadStatus.FAILED }
         ?: tasks.firstOrNull { it.status == DownloadStatus.PAUSED }
@@ -102,14 +92,14 @@ fun PinnedDownloadBanner(
                 (task.status == DownloadStatus.DOWNLOADING && task.expectedSizeBytes <= 0L)
 
             val (containerColor, accentColor) = when (task.status) {
-                DownloadStatus.COMPLETED -> OptimalBg to OptimalGreen
-                DownloadStatus.FAILED -> BlockedBg to BlockedRed
-                else -> GunmetalBlack to CreamBackground
+                DownloadStatus.COMPLETED -> colors.optimalBg to colors.optimalFg
+                DownloadStatus.FAILED -> colors.blockedBg to colors.blockedFg
+                else -> colors.actionBg to colors.actionFg
             }
             val subTextColor = when (task.status) {
-                DownloadStatus.COMPLETED -> OptimalGreen
-                DownloadStatus.FAILED -> BlockedRed
-                else -> CreamBackground.copy(alpha = 0.78f)
+                DownloadStatus.COMPLETED -> colors.optimalFg
+                DownloadStatus.FAILED -> colors.blockedFg
+                else -> colors.actionFg.copy(alpha = 0.78f)
             }
 
             Surface(
@@ -198,7 +188,7 @@ fun PinnedDownloadBanner(
                             }
                             DownloadStatus.COMPLETED -> {
                                 TextButton(onClick = onOpenVault) {
-                                    Text("Vault", color = OptimalGreen, fontWeight = FontWeight.SemiBold)
+                                    Text("Vault", color = colors.optimalFg, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             else -> Unit
@@ -221,8 +211,8 @@ fun PinnedDownloadBanner(
                         Spacer(modifier = Modifier.height(8.dp))
                         if (isIndeterminate) {
                             LinearProgressIndicator(
-                                color = CreamBackground,
-                                trackColor = CreamBackground.copy(alpha = 0.22f),
+                                color = colors.actionFg,
+                                trackColor = colors.actionFg.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -231,8 +221,8 @@ fun PinnedDownloadBanner(
                         } else {
                             LinearProgressIndicator(
                                 progress = { smoothProgress },
-                                color = CreamBackground,
-                                trackColor = CreamBackground.copy(alpha = 0.22f),
+                                color = colors.actionFg,
+                                trackColor = colors.actionFg.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -257,17 +247,18 @@ fun DownloadManagerDialog(
     onDismissTask: (String) -> Unit,
     onOpenVault: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     AlertDialog(
         onDismissRequest = onDismissDialog,
-        containerColor = CardWhite,
+        containerColor = colors.card,
         shape = RoundedCornerShape(24.dp),
         title = {
             Column {
-                Text("Downloads", style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
+                Text("Downloads", style = MaterialTheme.typography.headlineMedium, color = colors.inkPrimary)
                 Text(
                     text = "Free storage: ${RamBudgetCalculator.formatBytes(freeStorageBytes)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
             }
         },
@@ -282,7 +273,7 @@ fun DownloadManagerDialog(
                     Text(
                         text = "No active downloads yet. Tap Download on any model file in the Hub.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SlateSecondary,
+                        color = colors.slateSecondary,
                     )
                 } else {
                     tasks.forEach { task ->
@@ -316,6 +307,7 @@ private fun DownloadDetailRow(
     onDismiss: () -> Unit,
     onOpenVault: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     val smoothProgress by animateFloatAsState(
         targetValue = task.progress,
         animationSpec = tween(220),
@@ -323,15 +315,15 @@ private fun DownloadDetailRow(
     )
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = SandSurface,
-        border = BorderStroke(1.dp, HairlineBorder),
+        color = colors.sandSurface,
+        border = BorderStroke(1.dp, colors.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 text = task.fileName,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = InkPrimary,
+                color = colors.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -340,16 +332,16 @@ private fun DownloadDetailRow(
                 text = formatDownloadStatusLine(task),
                 style = MaterialTheme.typography.labelSmall,
                 color = when (task.status) {
-                    DownloadStatus.FAILED -> BlockedRed
-                    DownloadStatus.COMPLETED -> OptimalGreen
-                    else -> SlateSecondary
+                    DownloadStatus.FAILED -> colors.blockedFg
+                    DownloadStatus.COMPLETED -> colors.optimalFg
+                    else -> colors.slateSecondary
                 },
             )
             if (task.status == DownloadStatus.CONNECTING || task.status == DownloadStatus.VERIFYING) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
-                    color = GunmetalBlack,
-                    trackColor = HairlineBorder,
+                    color = colors.actionBg,
+                    trackColor = colors.border,
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                 )
             } else if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.PAUSED) {
@@ -357,14 +349,14 @@ private fun DownloadDetailRow(
                 if (task.expectedSizeBytes > 0L) {
                     LinearProgressIndicator(
                         progress = { smoothProgress },
-                        color = GunmetalBlack,
-                        trackColor = HairlineBorder,
+                        color = colors.actionBg,
+                        trackColor = colors.border,
                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                     )
                 } else {
                     LinearProgressIndicator(
-                        color = GunmetalBlack,
-                        trackColor = HairlineBorder,
+                        color = colors.actionBg,
+                        trackColor = colors.border,
                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                     )
                 }

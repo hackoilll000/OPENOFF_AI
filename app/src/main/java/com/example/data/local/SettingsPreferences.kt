@@ -8,22 +8,37 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.flow.catch
 import com.example.core.security.KeystoreManager
+import com.example.domain.model.AccentPreset
+import com.example.domain.model.AppAppearanceConfig
+import com.example.domain.model.ChatTemplateFormat
+import com.example.domain.model.CodeBlockTheme
+import com.example.domain.model.GraphicsMode
 import com.example.domain.model.InferenceConfig
 import com.example.domain.model.KvCacheType
+import com.example.domain.model.MessageStyle
 import com.example.domain.model.PowerMode
+import com.example.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.localVaultPrefs by preferencesDataStore(name = "localvault_settings")
 
 data class AppSettings(
     val onboardingDone: Boolean = false,
+    val lastSeenVersionCode: Int = 0,
     val vaultLocked: Boolean = false,
     val proMode: Boolean = false,
     val useVulkanGpu: Boolean = false,
     val powerMode: PowerMode = PowerMode.BALANCED,
+    val themeMode: ThemeMode = ThemeMode.DARK, // Signature default: Gunmetal Cream
+    val appearance: AppAppearanceConfig = AppAppearanceConfig(),
+    val hapticsEnabled: Boolean = true,
+    val soundEnabled: Boolean = false, // Opt-in OFF by default
+    val soundVolume: Float = 0.65f,
+    val pinnedSessionIds: Set<String> = emptySet(),
+    val sessionDrafts: Map<String, String> = emptyMap(),
     val activeModelId: String? = null,
     val encryptedHfToken: String = "",
     val inferenceConfig: InferenceConfig = InferenceConfig(),
@@ -35,10 +50,24 @@ data class AppSettings(
 class SettingsPreferences(private val context: Context) {
     private object Keys {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val LAST_SEEN_VERSION = intPreferencesKey("last_seen_version")
         val VAULT_LOCKED = booleanPreferencesKey("vault_locked")
         val PRO_MODE = booleanPreferencesKey("pro_mode")
         val USE_VULKAN_GPU = booleanPreferencesKey("use_vulkan_gpu")
         val POWER_MODE = stringPreferencesKey("power_mode")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val MESSAGE_STYLE = stringPreferencesKey("message_style")
+        val CODE_THEME = stringPreferencesKey("code_theme")
+        val SUBTLE_CHAT_TINT = booleanPreferencesKey("subtle_chat_tint")
+        val GRAPHICS_MODE = stringPreferencesKey("graphics_mode")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        val SOUND_VOLUME = floatPreferencesKey("sound_volume")
+        val PINNED_SESSIONS = stringPreferencesKey("pinned_sessions_csv")
+        val DRAFT_PREFIX = "draft_enc_"
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         val HF_TOKEN = stringPreferencesKey("hf_token_enc")
         val TEMPERATURE = floatPreferencesKey("temperature")
@@ -54,45 +83,103 @@ class SettingsPreferences(private val context: Context) {
         val KV_TYPE = stringPreferencesKey("kv_type")
         val SYSTEM_PROMPT = stringPreferencesKey("system_prompt_enc")
         val THINKING_MODE = booleanPreferencesKey("thinking_mode")
+        val CHAT_TEMPLATE_OVERRIDE = stringPreferencesKey("chat_template_override")
+        val FLASH_ATTENTION = booleanPreferencesKey("flash_attention")
     }
 
     val settingsFlow: Flow<AppSettings> = context.localVaultPrefs.data
         .catch { emit(emptyPreferences()) }
         .map { p ->
-        val rawSysPrompt = p[Keys.SYSTEM_PROMPT]
-        val sysPrompt = if (rawSysPrompt.isNullOrBlank()) {
-            InferenceConfig().systemPrompt
-        } else {
-            KeystoreManager.decrypt(rawSysPrompt).ifBlank { InferenceConfig().systemPrompt }
+            val rawSysPrompt = p[Keys.SYSTEM_PROMPT]
+            val sysPrompt = if (rawSysPrompt.isNullOrBlank()) {
+                InferenceConfig().systemPrompt
+            } else {
+                KeystoreManager.decrypt(rawSysPrompt).ifBlank { InferenceConfig().systemPrompt }
+            }
+            val themeMode = runCatching {
+                ThemeMode.valueOf(p[Keys.THEME_MODE] ?: ThemeMode.DARK.name)
+            }.getOrDefault(ThemeMode.DARK)
+
+            val appearance = AppAppearanceConfig(
+                themeMode = themeMode,
+                accentPreset = runCatching {
+                    AccentPreset.valueOf(p[Keys.ACCENT_PRESET] ?: AccentPreset.SIGNATURE.name)
+                }.getOrDefault(AccentPreset.SIGNATURE),
+                dynamicColor = p[Keys.DYNAMIC_COLOR] ?: false,
+                fontScale = (p[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.30f),
+                messageStyle = runCatching {
+                    MessageStyle.valueOf(p[Keys.MESSAGE_STYLE] ?: MessageStyle.MODERN_BUBBLES.name)
+                }.getOrDefault(MessageStyle.MODERN_BUBBLES),
+                codeBlockTheme = runCatching {
+                    CodeBlockTheme.valueOf(p[Keys.CODE_THEME] ?: CodeBlockTheme.OBSIDIAN.name)
+                }.getOrDefault(CodeBlockTheme.OBSIDIAN),
+                subtleChatTint = p[Keys.SUBTLE_CHAT_TINT] ?: false,
+                graphicsMode = runCatching {
+                    GraphicsMode.valueOf(p[Keys.GRAPHICS_MODE] ?: GraphicsMode.AUTO.name)
+                }.getOrDefault(GraphicsMode.AUTO),
+            )
+
+            val pinnedSet = p[Keys.PINNED_SESSIONS]
+                ?.split('|')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
+
+            val drafts = buildMap<String, String> {
+                p.asMap().forEach { (k, v) ->
+                    if (k.name.startsWith(Keys.DRAFT_PREFIX) && v is String && v.isNotBlank()) {
+                        val sid = k.name.removePrefix(Keys.DRAFT_PREFIX)
+                        val dec = runCatching { KeystoreManager.decrypt(v) }.getOrNull()
+                        if (!dec.isNullOrBlank()) put(sid, dec)
+                    }
+                }
+            }
+
+            AppSettings(
+                onboardingDone = p[Keys.ONBOARDING_DONE] ?: false,
+                lastSeenVersionCode = p[Keys.LAST_SEEN_VERSION] ?: 0,
+                vaultLocked = p[Keys.VAULT_LOCKED] ?: false,
+                proMode = p[Keys.PRO_MODE] ?: false,
+                useVulkanGpu = p[Keys.USE_VULKAN_GPU] ?: false,
+                powerMode = runCatching { PowerMode.valueOf(p[Keys.POWER_MODE] ?: "BALANCED") }.getOrDefault(PowerMode.BALANCED),
+                themeMode = themeMode,
+                appearance = appearance,
+                hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
+                soundEnabled = p[Keys.SOUND_ENABLED] ?: false,
+                soundVolume = (p[Keys.SOUND_VOLUME] ?: 0.65f).coerceIn(0f, 1f),
+                pinnedSessionIds = pinnedSet,
+                sessionDrafts = drafts,
+                activeModelId = p[Keys.ACTIVE_MODEL_ID],
+                encryptedHfToken = p[Keys.HF_TOKEN] ?: "",
+                inferenceConfig = InferenceConfig(
+                    temperature = p[Keys.TEMPERATURE] ?: 0.7f,
+                    topP = p[Keys.TOP_P] ?: 0.9f,
+                    topK = p[Keys.TOP_K] ?: 40,
+                    minP = p[Keys.MIN_P] ?: 0.05f,
+                    repeatPenalty = p[Keys.REPEAT_PENALTY] ?: 1.1f,
+                    maxTokens = p[Keys.MAX_TOKENS] ?: 512,
+                    nCtx = p[Keys.N_CTX] ?: 2048,
+                    nBatch = p[Keys.N_BATCH] ?: 256,
+                    nThreads = p[Keys.N_THREADS] ?: 4,
+                    nGpuLayers = p[Keys.N_GPU_LAYERS] ?: 0,
+                    kvCacheType = runCatching { KvCacheType.valueOf(p[Keys.KV_TYPE] ?: "Q8_0") }.getOrDefault(KvCacheType.Q8_0),
+                    systemPrompt = sysPrompt,
+                    thinkingMode = p[Keys.THINKING_MODE] ?: false,
+                    chatTemplateOverride = runCatching {
+                        ChatTemplateFormat.valueOf(p[Keys.CHAT_TEMPLATE_OVERRIDE] ?: "AUTO")
+                    }.getOrDefault(ChatTemplateFormat.AUTO),
+                    flashAttention = p[Keys.FLASH_ATTENTION] ?: false,
+                ),
+            )
         }
-        AppSettings(
-            onboardingDone = p[Keys.ONBOARDING_DONE] ?: false,
-            vaultLocked = p[Keys.VAULT_LOCKED] ?: false,
-            proMode = p[Keys.PRO_MODE] ?: false,
-            useVulkanGpu = p[Keys.USE_VULKAN_GPU] ?: false,
-            powerMode = runCatching { PowerMode.valueOf(p[Keys.POWER_MODE] ?: "BALANCED") }.getOrDefault(PowerMode.BALANCED),
-            activeModelId = p[Keys.ACTIVE_MODEL_ID],
-            encryptedHfToken = p[Keys.HF_TOKEN] ?: "",
-            inferenceConfig = InferenceConfig(
-                temperature = p[Keys.TEMPERATURE] ?: 0.7f,
-                topP = p[Keys.TOP_P] ?: 0.9f,
-                topK = p[Keys.TOP_K] ?: 40,
-                minP = p[Keys.MIN_P] ?: 0.05f,
-                repeatPenalty = p[Keys.REPEAT_PENALTY] ?: 1.1f,
-                maxTokens = p[Keys.MAX_TOKENS] ?: 512,
-                nCtx = p[Keys.N_CTX] ?: 2048,
-                nBatch = p[Keys.N_BATCH] ?: 256,
-                nThreads = p[Keys.N_THREADS] ?: 4,
-                nGpuLayers = p[Keys.N_GPU_LAYERS] ?: 0,
-                kvCacheType = runCatching { KvCacheType.valueOf(p[Keys.KV_TYPE] ?: "Q8_0") }.getOrDefault(KvCacheType.Q8_0),
-                systemPrompt = sysPrompt,
-                thinkingMode = p[Keys.THINKING_MODE] ?: false,
-            ),
-        )
-    }
 
     suspend fun setOnboardingDone(done: Boolean) {
         context.localVaultPrefs.edit { it[Keys.ONBOARDING_DONE] = done }
+    }
+
+    suspend fun setLastSeenVersionCode(versionCode: Int) {
+        context.localVaultPrefs.edit { it[Keys.LAST_SEEN_VERSION] = versionCode }
     }
 
     suspend fun setVaultLocked(locked: Boolean) {
@@ -109,6 +196,49 @@ class SettingsPreferences(private val context: Context) {
 
     suspend fun setPowerMode(mode: PowerMode) {
         context.localVaultPrefs.edit { it[Keys.POWER_MODE] = mode.name }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.localVaultPrefs.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun updateAppearance(cfg: AppAppearanceConfig) {
+        context.localVaultPrefs.edit {
+            it[Keys.THEME_MODE] = cfg.themeMode.name
+            it[Keys.ACCENT_PRESET] = cfg.accentPreset.name
+            it[Keys.DYNAMIC_COLOR] = cfg.dynamicColor
+            it[Keys.FONT_SCALE] = cfg.fontScale.coerceIn(0.85f, 1.30f)
+            it[Keys.MESSAGE_STYLE] = cfg.messageStyle.name
+            it[Keys.CODE_THEME] = cfg.codeBlockTheme.name
+            it[Keys.SUBTLE_CHAT_TINT] = cfg.subtleChatTint
+            it[Keys.GRAPHICS_MODE] = cfg.graphicsMode.name
+        }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setSoundSettings(enabled: Boolean, volume: Float) {
+        context.localVaultPrefs.edit {
+            it[Keys.SOUND_ENABLED] = enabled
+            it[Keys.SOUND_VOLUME] = volume.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setPinnedSessionIds(ids: Set<String>) {
+        context.localVaultPrefs.edit {
+            if (ids.isEmpty()) it.remove(Keys.PINNED_SESSIONS)
+            else it[Keys.PINNED_SESSIONS] = ids.joinToString("|")
+        }
+    }
+
+    suspend fun saveSessionDraft(sessionId: String, text: String) {
+        val key = stringPreferencesKey("${Keys.DRAFT_PREFIX}$sessionId")
+        context.localVaultPrefs.edit {
+            if (text.isBlank()) it.remove(key)
+            else it[key] = KeystoreManager.encrypt(text.take(4000))
+        }
     }
 
     suspend fun setActiveModelId(id: String?) {
@@ -139,6 +269,8 @@ class SettingsPreferences(private val context: Context) {
             it[Keys.KV_TYPE] = cfg.kvCacheType.name
             it[Keys.SYSTEM_PROMPT] = KeystoreManager.encrypt(cfg.systemPrompt)
             it[Keys.THINKING_MODE] = cfg.thinkingMode
+            it[Keys.CHAT_TEMPLATE_OVERRIDE] = cfg.chatTemplateOverride.name
+            it[Keys.FLASH_ATTENTION] = cfg.flashAttention
         }
     }
 

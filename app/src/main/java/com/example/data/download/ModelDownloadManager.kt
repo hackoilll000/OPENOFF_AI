@@ -91,6 +91,23 @@ class ModelDownloadManager(
 
     private val activeJobs = mutableMapOf<String, Job>()
 
+    init {
+        DownloadActionBridge.onPause = { taskId ->
+            if (taskId != null) {
+                pause(taskId)
+            } else {
+                activeJobs.keys.toList().forEach { pause(it) }
+            }
+        }
+        DownloadActionBridge.onCancel = { taskId ->
+            if (taskId != null) {
+                cancel(taskId)
+            } else {
+                activeJobs.keys.toList().forEach { cancel(it) }
+            }
+        }
+    }
+
     fun startOrResume(file: HubModelFile) {
         val id = "${file.repoId}::${file.fileName}"
         if (activeJobs[id]?.isActive == true) return
@@ -199,6 +216,7 @@ class ModelDownloadManager(
                 title = "Downloading ${file.fileName}",
                 detail = "Connecting to Hugging Face…",
                 progress = -1,
+                taskId = id,
             )
 
             okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -296,6 +314,7 @@ class ModelDownloadManager(
                                             String.format(Locale.US, "%.1f MB downloaded", totalRead / (1024.0 * 1024.0))
                                         },
                                         progress = pct,
+                                        taskId = id,
                                     )
                                 }
                             }
@@ -307,6 +326,16 @@ class ModelDownloadManager(
 
             if (!partFile.exists() || partFile.length() == 0L) {
                 throw IllegalStateException("Downloaded file is empty. Please retry.")
+            }
+
+            // Validate downloaded byte count against Hugging Face Content-Length to catch truncated files.
+            val expectedBytes = file.sizeBytes.takeIf { it > 0L } ?: 0L
+            if (expectedBytes > 0L && partFile.length() < (expectedBytes * 0.99).toLong()) {
+                val gotMb = partFile.length() / (1024L * 1024L)
+                val wantMb = expectedBytes / (1024L * 1024L)
+                throw IllegalStateException(
+                    "Incomplete download ($gotMb MB of $wantMb MB). Tap Retry to resume safely from where it stopped.",
+                )
             }
 
             // Verify SHA-256 checksum if Hugging Face LFS OID was provided.

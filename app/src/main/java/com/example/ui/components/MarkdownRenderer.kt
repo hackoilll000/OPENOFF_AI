@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,20 +54,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.AccentTeal
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.GunmetalElevated
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
 import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.VaultTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.LinkedHashMap
 
 // Precompiled regexes (zero regex compilation overhead during token streaming)
 private val HEADING_REGEX = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)\\s*#*$")
@@ -76,6 +71,56 @@ private val DIVIDER_REGEX = Regex("^\\s*([-*_])\\s*(?:\\1\\s*){2,}$")
 private val QUOTE_REGEX = Regex("^\\s*>\\s?(.*)$")
 private val FENCE_OPEN_REGEX = Regex("^\\s*```\\s*([a-zA-Z0-9_+#.-]*).*$")
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?\\s*$")
+
+private val SYNTAX_HIGHLIGHT_REGEX = Regex(
+    "(//[^\\n]*|#[^\\n]*|/\\*[\\s\\S]*?\\*/|--[^\\n]*)" +                         // 1: comments
+        "|(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)" + // 2: strings
+        "|\\b(fun|val|var|class|interface|object|data|sealed|enum|return|if|else|when|for|while|do|break|continue|try|catch|finally|throw|import|package|def|async|await|function|const|let|export|from|public|private|protected|internal|override|suspend|true|false|null|None|True|False|void|int|float|double|bool|boolean|char|auto|struct|namespace|using|include|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|JOIN|AND|OR|NOT)\\b" + // 3: keywords
+        "|\\b(\\d+(?:\\.\\d+)?[fFLuU]?)\\b" +                                       // 4: numbers
+        "|(@[A-Za-z_][A-Za-z0-9_]*)",                                               // 5: annotations
+)
+
+fun highlightCodeSyntax(code: String): AnnotatedString = buildAnnotatedString {
+    val commentColor = Color(0xFF8B949E)
+    val stringColor = Color(0xFFA5D6FF)
+    val keywordColor = Color(0xFFFF7B72)
+    val numberColor = Color(0xFF79C0FF)
+    val annotationColor = Color(0xFFD2A8FF)
+
+    var lastIndex = 0
+    for (m in SYNTAX_HIGHLIGHT_REGEX.findAll(code)) {
+        if (m.range.first > lastIndex) append(code.substring(lastIndex, m.range.first))
+        when {
+            m.groups[1] != null -> {
+                pushStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic))
+                append(m.groupValues[1])
+                pop()
+            }
+            m.groups[2] != null -> {
+                pushStyle(SpanStyle(color = stringColor))
+                append(m.groupValues[2])
+                pop()
+            }
+            m.groups[3] != null -> {
+                pushStyle(SpanStyle(color = keywordColor, fontWeight = FontWeight.SemiBold))
+                append(m.groupValues[3])
+                pop()
+            }
+            m.groups[4] != null -> {
+                pushStyle(SpanStyle(color = numberColor))
+                append(m.groupValues[4])
+                pop()
+            }
+            m.groups[5] != null -> {
+                pushStyle(SpanStyle(color = annotationColor))
+                append(m.groupValues[5])
+                pop()
+            }
+        }
+        lastIndex = m.range.last + 1
+    }
+    if (lastIndex < code.length) append(code.substring(lastIndex))
+}
 
 private val INLINE_TOKEN_REGEX = Regex(
     "`([^`]+)`" +                               // 1: inline code
@@ -99,6 +144,30 @@ sealed interface MarkdownBlock {
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data class Thinking(val content: String, val isClosed: Boolean) : MarkdownBlock
     data object Divider : MarkdownBlock
+}
+
+/**
+ * Bounded LRU cache for parsed Markdown AST blocks keyed by message ID / content hash.
+ * Keeps LazyColumn scrolling silky-smooth at 90/120Hz with zero repeated regex work.
+ */
+object MarkdownAstCache {
+    private const val MAX_ENTRIES = 64
+    private val map: MutableMap<String, List<MarkdownBlock>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+                size > MAX_ENTRIES
+        },
+    )
+
+    fun get(key: String): List<MarkdownBlock>? = map[key]
+
+    fun put(key: String, blocks: List<MarkdownBlock>) {
+        map[key] = blocks
+    }
+
+    fun size(): Int = map.size
+
+    fun clear() = map.clear()
 }
 
 /**
@@ -399,13 +468,32 @@ fun RichMarkdownMessage(
     textColor: Color,
     isUserBubble: Boolean = false,
     isStreaming: Boolean = false,
+    cacheKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val blocks = remember(text) { parseMarkdownBlocks(text) }
-    val inlineCodeBg = if (isUserBubble) Color.White.copy(alpha = 0.16f) else SandSurface
-    val inlineCodeFg = if (isUserBubble) CreamBackground else GunmetalBlack
-    val linkColor = if (isUserBubble) CreamBackground else AccentTeal
-    val secondaryColor = if (isUserBubble) CreamBackground.copy(alpha = 0.85f) else SlateSecondary
+    val colors = VaultTheme.colors
+    val effectiveKey = remember(cacheKey, text) {
+        if (!cacheKey.isNullOrBlank()) "$cacheKey:${text.hashCode()}" else "h:${text.hashCode()}"
+    }
+    val initialCached = remember(effectiveKey) { MarkdownAstCache.get(effectiveKey) }
+    val blocks by produceState(
+        initialValue = initialCached ?: if (text.length < 360) parseMarkdownBlocks(text) else emptyList(),
+        key1 = effectiveKey,
+        key2 = text,
+    ) {
+        val hit = MarkdownAstCache.get(effectiveKey)
+        if (hit != null) {
+            value = hit
+        } else {
+            val parsed = withContext(Dispatchers.Default) { parseMarkdownBlocks(text) }
+            if (!isStreaming) MarkdownAstCache.put(effectiveKey, parsed)
+            value = parsed
+        }
+    }
+    val inlineCodeBg = if (isUserBubble) colors.actionFg.copy(alpha = 0.16f) else colors.sandSurface
+    val inlineCodeFg = if (isUserBubble) colors.actionFg else colors.inkPrimary
+    val linkColor = if (isUserBubble) colors.actionFg else colors.accentTeal
+    val secondaryColor = if (isUserBubble) colors.actionFg.copy(alpha = 0.85f) else colors.slateSecondary
 
     val content: @Composable () -> Unit = {
         Column(
@@ -463,7 +551,7 @@ fun RichMarkdownMessage(
                             Text(
                                 text = "•",
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (isUserBubble) CreamBackground else GunmetalBlack,
+                                color = if (isUserBubble) colors.actionFg else colors.inkPrimary,
                                 modifier = Modifier.padding(end = 8.dp),
                             )
                             Text(
@@ -519,7 +607,7 @@ fun RichMarkdownMessage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isUserBubble) Color.White.copy(alpha = 0.1f) else SandSurface)
+                                .background(if (isUserBubble) colors.actionFg.copy(alpha = 0.1f) else colors.sandSurface)
                                 .padding(end = 10.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
@@ -527,7 +615,7 @@ fun RichMarkdownMessage(
                                 modifier = Modifier
                                     .width(3.dp)
                                     .height(22.dp)
-                                    .background(if (isUserBubble) CreamBackground else GunmetalBlack, RoundedCornerShape(2.dp)),
+                                    .background(if (isUserBubble) colors.actionFg else colors.inkPrimary, RoundedCornerShape(2.dp)),
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
@@ -553,7 +641,7 @@ fun RichMarkdownMessage(
                     MarkdownBlock.Divider -> {
                         HorizontalDivider(
                             thickness = 1.dp,
-                            color = if (isUserBubble) Color.White.copy(alpha = 0.22f) else HairlineBorder,
+                            color = if (isUserBubble) colors.actionFg.copy(alpha = 0.22f) else colors.border,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
@@ -576,8 +664,10 @@ private fun MarkdownCodeBlockCard(
     code: String,
     isClosed: Boolean,
 ) {
+    val colors = VaultTheme.colors
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    val highlighted = remember(code) { highlightCodeSyntax(code) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -588,7 +678,8 @@ private fun MarkdownCodeBlockCard(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = GunmetalBlack,
+        color = colors.codeBg,
+        border = if (colors.isDark) BorderStroke(1.dp, colors.border) else null,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("markdown_code_block"),
@@ -597,7 +688,7 @@ private fun MarkdownCodeBlockCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(GunmetalElevated)
+                    .background(colors.codeHeaderBg)
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -608,7 +699,7 @@ private fun MarkdownCodeBlockCard(
                         if (!isClosed) append(" · writing…")
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = CreamBackground.copy(alpha = 0.8f),
+                    color = colors.codeText.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -626,19 +717,19 @@ private fun MarkdownCodeBlockCard(
                         Icon(
                             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = stringResource(id = if (copied) R.string.cd_copied else R.string.cd_copy_code),
-                            tint = if (copied) Color(0xFF4ADE80) else CreamBackground,
+                            tint = if (copied) Color(0xFF4ADE80) else colors.codeText,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
             Text(
-                text = code,
+                text = highlighted,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontFamily = JetBrainsMonoFontFamily,
                     lineHeight = 19.sp,
                 ),
-                color = CreamBackground,
+                color = colors.codeText,
                 modifier = Modifier
                     .horizontalScroll(rememberScrollState())
                     .padding(12.dp),
@@ -652,16 +743,17 @@ private fun MarkdownTableCard(
     headers: List<String>,
     rows: List<List<String>>,
 ) {
+    val colors = VaultTheme.colors
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = CardWhite,
-        border = BorderStroke(1.dp, HairlineBorder),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Row(
                 modifier = Modifier
-                    .background(SandSurface)
+                    .background(colors.sandSurface)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -672,7 +764,7 @@ private fun MarkdownTableCard(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                         ),
-                        color = InkPrimary,
+                        color = colors.inkPrimary,
                         modifier = Modifier.width(110.dp),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -680,7 +772,7 @@ private fun MarkdownTableCard(
                 }
             }
             rows.forEachIndexed { idx, row ->
-                if (idx > 0) HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+                if (idx > 0) HorizontalDivider(thickness = 1.dp, color = colors.border)
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -690,7 +782,7 @@ private fun MarkdownTableCard(
                         Text(
                             text = cell,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = SlateSecondary,
+                            color = colors.slateSecondary,
                             modifier = Modifier.width(110.dp),
                         )
                     }
@@ -705,11 +797,12 @@ private fun ThinkingDisclosureCard(
     content: String,
     isClosed: Boolean,
 ) {
+    val colors = VaultTheme.colors
     var expanded by remember { mutableStateOf(!isClosed) }
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = SandSurface,
-        border = BorderStroke(1.dp, HairlineBorder),
+        color = colors.sandSurface,
+        border = BorderStroke(1.dp, colors.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
@@ -717,7 +810,7 @@ private fun ThinkingDisclosureCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -728,19 +821,19 @@ private fun ThinkingDisclosureCard(
                     Icon(
                         imageVector = Icons.Outlined.AutoAwesome,
                         contentDescription = null,
-                        tint = MutedCaption,
+                        tint = colors.mutedCaption,
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = if (isClosed) "Thought process" else "Thinking…",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = SlateSecondary,
+                        color = colors.slateSecondary,
                     )
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = null,
-                    tint = SlateSecondary,
+                    tint = colors.slateSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -751,7 +844,7 @@ private fun ThinkingDisclosureCard(
                         fontStyle = FontStyle.Italic,
                         lineHeight = 19.sp,
                     ),
-                    color = MutedCaption,
+                    color = colors.mutedCaption,
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 )
             }

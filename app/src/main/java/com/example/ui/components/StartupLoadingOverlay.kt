@@ -50,13 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.audio.UiSoundEffects
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.delay
 
 /**
@@ -68,6 +62,7 @@ fun StartupLoadingOverlay(
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
+    val colors = VaultTheme.colors
     val logoScale = remember { Animatable(0.76f) }
     val progress = remember { Animatable(0f) }
     var stage by remember { mutableIntStateOf(0) }
@@ -115,7 +110,7 @@ fun StartupLoadingOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CreamBackground),
+            .background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -132,16 +127,16 @@ fun StartupLoadingOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize().scale(pulseScale)) {
-                    drawCircle(color = HairlineBorder, style = Stroke(width = 3f))
+                    drawCircle(color = colors.border, style = Stroke(width = 3f))
                     drawArc(
-                        color = GunmetalBlack,
+                        color = colors.actionBg,
                         startAngle = orbitAngle,
                         sweepAngle = 88f,
                         useCenter = false,
                         style = Stroke(width = 5f, cap = StrokeCap.Round),
                     )
                     drawArc(
-                        color = GunmetalBlack.copy(alpha = 0.25f),
+                        color = colors.actionBg.copy(alpha = 0.25f),
                         startAngle = orbitAngle + 180f,
                         sweepAngle = 52f,
                         useCenter = false,
@@ -152,7 +147,7 @@ fun StartupLoadingOverlay(
                     modifier = Modifier
                         .size(78.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(GunmetalBlack),
+                        .background(colors.actionBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -169,20 +164,20 @@ fun StartupLoadingOverlay(
             Text(
                 text = stringResource(id = R.string.app_name),
                 style = MaterialTheme.typography.displayLarge,
-                color = InkPrimary,
+                color = colors.inkPrimary,
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "PRIVATE OFFLINE AI RUNNER",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = MutedCaption,
+                color = colors.mutedCaption,
             )
 
             Spacer(modifier = Modifier.height(28.dp))
             LinearProgressIndicator(
                 progress = { progress.value },
-                color = GunmetalBlack,
-                trackColor = SandSurface,
+                color = colors.actionBg,
+                trackColor = colors.sandSurface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
@@ -198,7 +193,7 @@ fun StartupLoadingOverlay(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
             }
         }

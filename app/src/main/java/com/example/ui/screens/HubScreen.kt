@@ -75,6 +75,8 @@ import com.example.data.download.DownloadStatus
 import com.example.data.download.DownloadTaskState
 import com.example.data.hub.HubModelFile
 import com.example.data.hub.HuggingFaceRepository
+import com.example.data.hub.ModelCategory
+import com.example.data.hub.RecommendedModelPreset
 import com.example.data.hub.RecommendedModels
 import com.example.data.local.InstalledModelEntity
 import com.example.domain.model.HardwareProfile
@@ -85,20 +87,12 @@ import com.example.ui.components.CreamCard
 import com.example.ui.components.DownloadManagerDialog
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
+import com.example.ui.components.InlineErrorActionCard
 import com.example.ui.components.PinnedDownloadBanner
+import com.example.ui.components.ShimmerModelCard
 import com.example.ui.components.VaultTopBar
 import com.example.ui.components.formatDownloadStatusLine
-import com.example.ui.theme.BlockedRed
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalBg
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import com.example.ui.viewmodel.HubUiState
 import java.util.Locale
 
@@ -116,16 +110,20 @@ fun HubScreen(
     onToggleRepo: (String) -> Unit,
     onInspectHeader: (HubModelFile) -> Unit,
     onDownload: (HubModelFile) -> Unit,
+    onDownloadPreset: (RecommendedModelPreset) -> Unit = { onDownload(it.file) },
     onRetryDownload: (String) -> Unit,
     onPauseDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onDismissDownload: (String) -> Unit,
     onImportLocalUri: (Uri) -> Unit,
     onOpenVault: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onBrowsePreset: (categoryHubKey: String, query: String) -> Unit = { _, _ -> },
     evaluateFit: (Long, ModelArchEstimate?) -> RamGuardrailDecision,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val colors = VaultTheme.colors
     var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
 
     val safPicker = rememberLauncherForActivityResult(
@@ -152,7 +150,36 @@ fun HubScreen(
         onDownload(file)
     }
 
-    val categories = remember { listOf("All", "LLM", "Code", "Vision", "Uncensored", "Audio", "TTS", "Image") }
+    fun triggerPresetDownloadWithFeedback(preset: RecommendedModelPreset) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        onDownloadPreset(preset)
+    }
+
+    val categories = remember {
+        listOf(
+            ModelCategory.DEFAULT,
+            ModelCategory.LLM,
+            ModelCategory.CODE,
+            ModelCategory.UNCENSORED,
+            ModelCategory.VISION,
+            ModelCategory.IMAGE,
+            ModelCategory.VIDEO,
+            ModelCategory.AUDIO,
+            ModelCategory.TTS,
+        )
+    }
+    val activeCategory = remember(hubState.selectedCategory) {
+        ModelCategory.fromHubKey(hubState.selectedCategory)
+    }
     val installedIds = remember(installedModels) { installedModels.map { it.id }.toSet() }
     val allTasks = remember(downloadTasks) {
         downloadTasks.values.filter { it.status != DownloadStatus.CANCELLED }
@@ -162,7 +189,7 @@ fun HubScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CreamBackground),
+            .background(colors.background),
     ) {
         VaultTopBar(
             title = "Model Hub",
@@ -177,7 +204,7 @@ fun HubScreen(
                     Icon(
                         imageVector = Icons.Outlined.FolderOpen,
                         contentDescription = stringResource(id = R.string.cd_import_local),
-                        tint = GunmetalBlack,
+                        tint = colors.actionBg,
                     )
                 }
             },
@@ -208,20 +235,20 @@ fun HubScreen(
                     OutlinedTextField(
                         value = hubState.query,
                         onValueChange = onQueryChange,
-                        placeholder = { Text("Search model or paste HF repo URL…", color = MutedCaption) },
+                        placeholder = { Text("Search model or paste HF repo URL…", color = colors.mutedCaption) },
                         singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = SlateSecondary) },
+                        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = colors.slateSecondary) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GunmetalBlack,
-                            unfocusedBorderColor = HairlineBorder,
-                            focusedContainerColor = CardWhite,
-                            unfocusedContainerColor = CardWhite,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary,
-                            cursorColor = GunmetalBlack,
+                            focusedBorderColor = colors.actionBg,
+                            unfocusedBorderColor = colors.border,
+                            focusedContainerColor = colors.card,
+                            unfocusedContainerColor = colors.card,
+                            focusedTextColor = colors.inkPrimary,
+                            unfocusedTextColor = colors.inkPrimary,
+                            cursorColor = colors.actionBg,
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -241,22 +268,24 @@ fun HubScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     categories.forEach { cat ->
-                        val selected = hubState.selectedCategory == cat
+                        val selected = activeCategory == cat
                         Surface(
-                            onClick = { onCategorySelect(cat) },
+                            onClick = { onCategorySelect(cat.hubKey) },
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) GunmetalBlack else CardWhite,
-                            border = BorderStroke(1.dp, if (selected) GunmetalBlack else HairlineBorder),
-                            modifier = Modifier.height(48.dp),
+                            color = if (selected) colors.actionBg else colors.card,
+                            border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("hub_cat_${cat.name.lowercase()}"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = cat,
+                                    text = cat.label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) CreamBackground else InkPrimary,
+                                    color = if (selected) colors.actionFg else colors.inkPrimary,
                                 )
                             }
                         }
@@ -265,124 +294,269 @@ fun HubScreen(
             }
 
             item {
-                val (recommended, bestFileName) = remember(profile.availableRamBytes, profile.totalRamBytes) {
-                    RecommendedModels.pickForDevice(profile)
-                }
-                CreamCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Best Fit for Your Phone",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = InkPrimary,
-                            )
-                            Text(
-                                text = "${profile.tier.label} · ${RamBudgetCalculator.formatBytes(profile.availableRamBytes)} free RAM right now",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateSecondary,
-                            )
-                        }
-                        Surface(shape = RoundedCornerShape(999.dp), color = GunmetalBlack) {
-                            Text(
-                                text = "Auto-Matched",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = CreamBackground,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
+                val freeRamMb = (profile.availableRamBytes / (1024L * 1024L)).coerceAtLeast(0L)
+                if (activeCategory == ModelCategory.DEFAULT) {
+                    val showcase = remember(profile.availableRamBytes, profile.totalRamBytes) {
+                        RecommendedModels.pickDefaultShowcase(profile)
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        recommended.forEach { preset ->
-                            val file = preset.file
-                            val taskId = "${file.repoId}::${file.fileName}"
-                            val task = downloadTasks[taskId]
-                            val isInstalled = taskId in installedIds || task?.status == DownloadStatus.COMPLETED
-                            val decision = evaluateFit(file.sizeBytes, null)
-                            val isBest = file.fileName == bestFileName
+                    CreamCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Default · Best of Every Category",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.inkPrimary,
+                                )
+                                Text(
+                                    text = "1 optimized pick per AI type for ${profile.tier.label} (${RamBudgetCalculator.formatBytes(profile.availableRamBytes)} free)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.slateSecondary,
+                                )
+                            }
+                            Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
+                                Text(
+                                    text = "All 8 Types",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.actionFg,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            showcase.forEach { pick ->
+                                val preset = pick.preset
+                                val file = preset.file
+                                val taskId = "${file.repoId}::${file.fileName}"
+                                val task = downloadTasks[taskId]
+                                    ?: if (!preset.isDirectDownload) {
+                                        downloadTasks.values.firstOrNull {
+                                            it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                                it.status != DownloadStatus.CANCELLED
+                                        }
+                                    } else null
+                                val activeTaskId = task?.id ?: taskId
+                                val isInstalled = taskId in installedIds ||
+                                    task?.status == DownloadStatus.COMPLETED ||
+                                    (!preset.isDirectDownload && installedModels.any {
+                                        it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                            !it.fileName.contains("mmproj", ignoreCase = true)
+                                    })
+                                val isResolving = hubState.resolvingPresetKey == taskId
+                                val decision = evaluateFit(file.sizeBytes, null)
+                                val fitsNow = freeRamMb >= preset.minFreeRamMb
 
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = preset.title,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = InkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (isBest) {
-                                        Surface(shape = RoundedCornerShape(999.dp), color = OptimalBg) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
                                             Text(
-                                                text = "Best Fit",
+                                                text = pick.category.label.uppercase(Locale.US),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = OptimalGreen,
+                                                color = colors.actionFg,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = preset.title,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (fitsNow) colors.optimalBg else colors.riskBg,
+                                        ) {
+                                            Text(
+                                                text = pick.badgeLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (fitsNow) colors.optimalFg else colors.riskFg,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
                                     }
+                                    Text(
+                                        text = preset.tagline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedCaption,
+                                    )
+                                    HubFileRow(
+                                        file = file,
+                                        task = task,
+                                        isInstalled = isInstalled,
+                                        inspected = hubState.inspectedHeaders[file.downloadUrl],
+                                        inspecting = hubState.inspectingUrl == file.downloadUrl,
+                                        isResolving = isResolving,
+                                        decision = decision,
+                                        downloadTestTag = "hub_default_dl_${pick.category.name.lowercase()}",
+                                        onInspect = { onInspectHeader(file) },
+                                        onDownload = { triggerPresetDownloadWithFeedback(preset) },
+                                        onPause = { onPauseDownload(activeTaskId) },
+                                        onRetry = { onRetryDownload(activeTaskId) },
+                                        onCancel = { onCancelDownload(activeTaskId) },
+                                        onOpenVault = onOpenVault,
+                                    )
                                 }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Tap any category chip above to see Best Fit, Fastest & Easy picks for that type.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedCaption,
+                        )
+                    }
+                } else {
+                    val catRec = remember(activeCategory, profile.availableRamBytes, profile.totalRamBytes) {
+                        RecommendedModels.pickForCategory(activeCategory, profile)
+                    }
+                    CreamCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = preset.tagline,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MutedCaption,
+                                    text = "Best ${activeCategory.label} for Your Phone",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.inkPrimary,
                                 )
-                                HubFileRow(
-                                    file = file,
-                                    task = task,
-                                    isInstalled = isInstalled,
-                                    inspected = hubState.inspectedHeaders[file.downloadUrl],
-                                    inspecting = hubState.inspectingUrl == file.downloadUrl,
-                                    decision = decision,
-                                    onInspect = { onInspectHeader(file) },
-                                    onDownload = { triggerDownloadWithFeedback(file) },
-                                    onPause = { onPauseDownload(taskId) },
-                                    onRetry = { onRetryDownload(taskId) },
-                                    onCancel = { onCancelDownload(taskId) },
-                                    onOpenVault = onOpenVault,
+                                Text(
+                                    text = "${activeCategory.description} · ${profile.tier.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.slateSecondary,
+                                )
+                            }
+                            Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
+                                Text(
+                                    text = "Auto-Matched",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.actionFg,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            catRec.items.take(3).forEachIndexed { idx, preset ->
+                                val file = preset.file
+                                val taskId = "${file.repoId}::${file.fileName}"
+                                val task = downloadTasks[taskId]
+                                    ?: if (!preset.isDirectDownload) {
+                                        downloadTasks.values.firstOrNull {
+                                            it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                                it.status != DownloadStatus.CANCELLED
+                                        }
+                                    } else null
+                                val activeTaskId = task?.id ?: taskId
+                                val isInstalled = taskId in installedIds ||
+                                    task?.status == DownloadStatus.COMPLETED ||
+                                    (!preset.isDirectDownload && installedModels.any {
+                                        it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                            !it.fileName.contains("mmproj", ignoreCase = true)
+                                    })
+                                val isResolving = hubState.resolvingPresetKey == taskId
+                                val decision = evaluateFit(file.sizeBytes, null)
+                                val badges = RecommendedModels.badgeForPreset(preset, catRec)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = preset.title,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        badges.take(2).forEach { badge ->
+                                            val bg = when (badge) {
+                                                "Best Fit" -> colors.optimalBg
+                                                "Fastest" -> colors.actionBg
+                                                else -> colors.sandSurface
+                                            }
+                                            val fg = when (badge) {
+                                                "Best Fit" -> colors.optimalFg
+                                                "Fastest" -> colors.actionFg
+                                                else -> colors.inkPrimary
+                                            }
+                                            Surface(shape = RoundedCornerShape(999.dp), color = bg) {
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = fg,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = preset.tagline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedCaption,
+                                    )
+                                    HubFileRow(
+                                        file = file,
+                                        task = task,
+                                        isInstalled = isInstalled,
+                                        inspected = hubState.inspectedHeaders[file.downloadUrl],
+                                        inspecting = hubState.inspectingUrl == file.downloadUrl,
+                                        isResolving = isResolving,
+                                        decision = decision,
+                                        downloadTestTag = "hub_cat_dl_${activeCategory.name.lowercase()}_$idx",
+                                        onInspect = { onInspectHeader(file) },
+                                        onDownload = { triggerPresetDownloadWithFeedback(preset) },
+                                        onPause = { onPauseDownload(activeTaskId) },
+                                        onRetry = { onRetryDownload(activeTaskId) },
+                                        onCancel = { onCancelDownload(activeTaskId) },
+                                        onOpenVault = onOpenVault,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Tip: Scroll down to explore live ${activeCategory.label} repos from Hugging Face.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedCaption,
+                        )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Tip: Scroll down to search any Hugging Face repo or paste a link.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MutedCaption,
-                    )
                 }
             }
 
             if (hubState.isSearching) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(color = GunmetalBlack, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Querying Hugging Face API…", style = MaterialTheme.typography.bodyMedium, color = SlateSecondary)
-                    }
+                items(3, key = { "shimmer_$it" }, contentType = { "shimmer" }) {
+                    ShimmerModelCard()
                 }
             } else if (!hubState.error.isNullOrBlank()) {
-                item {
-                    CreamCard {
-                        Text("Hub Unavailable", style = MaterialTheme.typography.titleMedium, color = BlockedRed)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(hubState.error, style = MaterialTheme.typography.bodyMedium, color = SlateSecondary)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        GunmetalOutlinedButton(text = "Import Local Model File", onClick = { safPicker.launch(arrayOf("*/*")) })
-                    }
+                item(key = "hub_error_card", contentType = "error") {
+                    InlineErrorActionCard(
+                        title = if (vaultLocked) "Offline Lock Active" else "Hub Unavailable",
+                        message = hubState.error,
+                        primaryLabel = if (vaultLocked) "Disable Lock & Retry" else "Retry",
+                        onPrimary = {
+                            if (vaultLocked) onToggleVault()
+                            onSearch()
+                        },
+                        secondaryLabel = "Manage Storage",
+                        onSecondary = onOpenVault,
+                        tertiaryLabel = "Add HF Token / Import File",
+                        onTertiary = onOpenSettings,
+                    )
                 }
             }
 
@@ -412,7 +586,7 @@ fun HubScreen(
                 CreamCard {
                     Surface(
                         onClick = { onToggleRepo(repo.id) },
-                        color = CardWhite,
+                        color = colors.card,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -423,27 +597,27 @@ fun HubScreen(
                                 Text(
                                     text = repo.id.substringAfterLast('/'),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = InkPrimary,
+                                    color = colors.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${repo.id.substringBefore('/')} · ${formatCount(repo.downloads)} downloads · ${repo.likes} likes",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MutedCaption,
+                                    color = colors.mutedCaption,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = SandSurface,
-                                    border = BorderStroke(1.dp, HairlineBorder),
+                                    color = colors.sandSurface,
+                                    border = BorderStroke(1.dp, colors.border),
                                 ) {
                                     Text(
                                         text = if (files.isNotEmpty()) "Size: $sizeBadge" else "Est. $sizeBadge",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = InkPrimary,
+                                        color = colors.inkPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -454,7 +628,7 @@ fun HubScreen(
                             Icon(
                                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                 contentDescription = if (expanded) "Collapse files" else "Expand files",
-                                tint = GunmetalBlack,
+                                tint = colors.actionBg,
                             )
                         }
                     }
@@ -467,15 +641,15 @@ fun HubScreen(
                         Column(modifier = Modifier.padding(top = 10.dp)) {
                             if (loadingFiles) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(color = GunmetalBlack, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(color = colors.actionBg, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Loading downloadable files from Hugging Face…", style = MaterialTheme.typography.labelSmall, color = SlateSecondary)
+                                    Text("Loading downloadable files from Hugging Face…", style = MaterialTheme.typography.labelSmall, color = colors.slateSecondary)
                                 }
                             } else if (files.isEmpty()) {
                                 Text(
                                     "No mobile-compatible (.gguf / .onnx / .safetensors / .bin / .tflite / .task) files found in this repo.",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = SlateSecondary,
+                                    color = colors.slateSecondary,
                                 )
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -542,7 +716,9 @@ private fun HubFileRow(
     isInstalled: Boolean,
     inspected: com.example.domain.model.GgufMetadata?,
     inspecting: Boolean,
+    isResolving: Boolean = false,
     decision: RamGuardrailDecision,
+    downloadTestTag: String = "hub_download_btn",
     onInspect: () -> Unit,
     onDownload: () -> Unit,
     onPause: () -> Unit,
@@ -550,6 +726,7 @@ private fun HubFileRow(
     onCancel: () -> Unit,
     onOpenVault: () -> Unit,
 ) {
+    val colors = VaultTheme.colors
     val smoothProgress by animateFloatAsState(
         targetValue = task?.progress ?: 0f,
         animationSpec = tween(220),
@@ -558,7 +735,7 @@ private fun HubFileRow(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = SandSurface,
+        color = colors.sandSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -570,24 +747,24 @@ private fun HubFileRow(
                 Text(
                     text = file.fileName,
                     style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary,
+                    color = colors.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 if (isInstalled) {
-                    Surface(shape = RoundedCornerShape(999.dp), color = OptimalBg) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = colors.optimalBg) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.CheckCircle, null, tint = OptimalGreen, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Outlined.CheckCircle, null, tint = colors.optimalFg, modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 "Installed",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = OptimalGreen,
+                                color = colors.optimalFg,
                             )
                         }
                     }
@@ -600,7 +777,7 @@ private fun HubFileRow(
             Text(
                 text = "${file.quantLabel} · $fileSizeText · Est RAM ${RamBudgetCalculator.formatBytes(decision.requiredRamBytes)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = SlateSecondary,
+                color = colors.slateSecondary,
             )
             val quantUpper = file.quantLabel.uppercase(Locale.US)
             if (quantUpper.contains("Q2_K")) {
@@ -608,14 +785,14 @@ private fun HubFileRow(
                 Text(
                     text = "Tip: Q2_K can repeat or lose coherence on 1B–3B models. Prefer Q4_K_M.",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = BlockedRed,
+                    color = colors.blockedFg,
                 )
             } else if (quantUpper.contains("Q4_K_M")) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Recommended balance of speed, coherence & low RAM.",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = OptimalGreen,
+                    color = colors.optimalFg,
                 )
             }
             if (inspected != null) {
@@ -623,7 +800,7 @@ private fun HubFileRow(
                 Text(
                     text = "Header: ${inspected.architecture} · ctx ${inspected.contextLength} · ${inspected.blockCount}L · ${inspected.chatTemplate}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = InkPrimary,
+                    color = colors.inkPrimary,
                 )
             }
 
@@ -633,7 +810,7 @@ private fun HubFileRow(
                 Text(
                     text = formatDownloadStatusLine(task),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (task.status == DownloadStatus.FAILED) BlockedRed else InkPrimary,
+                    color = if (task.status == DownloadStatus.FAILED) colors.blockedFg else colors.inkPrimary,
                 )
                 if (task.status != DownloadStatus.FAILED) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -642,15 +819,15 @@ private fun HubFileRow(
                         task.expectedSizeBytes <= 0L
                     ) {
                         LinearProgressIndicator(
-                            color = GunmetalBlack,
-                            trackColor = HairlineBorder,
+                            color = colors.actionBg,
+                            trackColor = colors.border,
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                         )
                     } else {
                         LinearProgressIndicator(
                             progress = { smoothProgress },
-                            color = GunmetalBlack,
-                            trackColor = HairlineBorder,
+                            color = colors.actionBg,
+                            trackColor = colors.border,
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                         )
                     }
@@ -673,7 +850,7 @@ private fun HubFileRow(
                             onClick = {},
                             enabled = false,
                             leadingIcon = {
-                                CircularProgressIndicator(color = InkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                CircularProgressIndicator(color = colors.inkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -694,7 +871,7 @@ private fun HubFileRow(
                             onClick = {},
                             enabled = false,
                             leadingIcon = {
-                                CircularProgressIndicator(color = InkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                CircularProgressIndicator(color = colors.inkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -712,6 +889,17 @@ private fun HubFileRow(
                         GunmetalButton(text = "Retry", onClick = onRetry, modifier = Modifier.weight(1f))
                         GunmetalOutlinedButton(text = "Cancel", onClick = onCancel, modifier = Modifier.weight(0.75f))
                     }
+                    isResolving -> {
+                        GunmetalButton(
+                            text = "Finding file…",
+                            onClick = {},
+                            enabled = false,
+                            leadingIcon = {
+                                CircularProgressIndicator(color = colors.inkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.weight(1f).testTag(downloadTestTag),
+                        )
+                    }
                     else -> {
                         if (file.fileName.lowercase(Locale.US).endsWith(".gguf")) {
                             GunmetalOutlinedButton(
@@ -727,7 +915,7 @@ private fun HubFileRow(
                             leadingIcon = {
                                 Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
                             },
-                            modifier = Modifier.weight(1f).testTag("hub_download_btn"),
+                            modifier = Modifier.weight(1f).testTag(downloadTestTag),
                         )
                     }
                 }

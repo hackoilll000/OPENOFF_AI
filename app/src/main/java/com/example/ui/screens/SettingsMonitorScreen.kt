@@ -4,7 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,8 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,32 +58,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import android.os.Build
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import com.example.core.audio.UiSoundEngine
+import com.example.core.feedback.FeedbackController
 import com.example.core.hardware.RamBudgetCalculator
+import com.example.core.nativebridge.LlamaMetrics
 import com.example.core.nativebridge.NativeCapabilities
+import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.data.local.AppSettings
+import com.example.domain.model.AccentPreset
+import com.example.domain.model.AppAppearanceConfig
+import com.example.domain.model.CodeBlockTheme
+import com.example.domain.model.GraphicsMode
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.InferenceConfig
-import com.example.core.nativebridge.LlamaMetrics
 import com.example.domain.model.KvCacheType
+import com.example.domain.model.MessageStyle
 import com.example.domain.model.PowerMode
+import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThermalLevel
 import com.example.ui.components.CreamCard
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
 import com.example.ui.components.VaultTopBar
-import com.example.ui.theme.BlockedRed
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.CreamBackground
-import com.example.ui.theme.GunmetalBlack
-import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.MutedCaption
-import com.example.ui.theme.OptimalBg
-import com.example.ui.theme.OptimalGreen
-import com.example.ui.theme.RiskBg
-import com.example.ui.theme.RiskOrange
-import com.example.ui.theme.SandSurface
-import com.example.ui.theme.SlateSecondary
+import com.example.ui.theme.VaultTheme
 import java.util.Locale
 
 @Composable
@@ -92,13 +98,22 @@ fun SettingsMonitorScreen(
     onSetProMode: (Boolean) -> Unit,
     onSetUseVulkanGpu: (Boolean) -> Unit,
     onSetPowerMode: (PowerMode) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onUpdateAppearance: (AppAppearanceConfig) -> Unit,
+    onResetAppearance: () -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
+    onSetSoundSettings: (Boolean, Float) -> Unit,
     onSaveHfToken: (String) -> Unit,
     onUpdateConfig: (InferenceConfig) -> Unit,
     onWipeChats: () -> Unit,
     onNuclearWipe: () -> Unit,
     onReplayTutorial: () -> Unit,
 ) {
-    var soundEnabled by remember { mutableStateOf(com.example.core.audio.UiSoundEffects.enabled) }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = VaultTheme.colors
+    val perf = LocalUiPerformanceProfile.current
+    val appearance = settings.appearance
     var hfTokenDraft by remember(settings.encryptedHfToken) { mutableStateOf(settings.hfTokenPlain) }
     var showNuclearDialog by remember { mutableStateOf(false) }
 
@@ -110,7 +125,7 @@ fun SettingsMonitorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CreamBackground),
+            .background(colors.background),
     ) {
         VaultTopBar(
             title = "Monitor",
@@ -125,7 +140,7 @@ fun SettingsMonitorScreen(
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = stringResource(id = R.string.cd_refresh_hw),
-                        tint = GunmetalBlack,
+                        tint = colors.inkPrimary,
                     )
                 }
             },
@@ -136,6 +151,234 @@ fun SettingsMonitorScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Signature Appearance & Adaptive Graphics Engine
+            item {
+                CreamCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Appearance", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                            Text(
+                                text = "Signature Gunmetal Cream default · Graphics: ${perf.tier.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.slateSecondary,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                FeedbackController.onToggle(view)
+                                onResetAppearance()
+                            },
+                            modifier = Modifier.testTag("reset_theme_default_btn"),
+                        ) {
+                            Text("Reset", color = colors.inkPrimary)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = appearance.themeMode == mode
+                            val icon = when (mode) {
+                                ThemeMode.SYSTEM -> Icons.Outlined.SettingsBrightness
+                                ThemeMode.LIGHT -> Icons.Outlined.LightMode
+                                ThemeMode.DARK, ThemeMode.AMOLED -> Icons.Outlined.DarkMode
+                            }
+                            Surface(
+                                onClick = {
+                                    FeedbackController.onToggle(view)
+                                    onSetThemeMode(mode)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) colors.actionBg else colors.sandSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                                modifier = Modifier.height(48.dp).testTag("theme_mode_${mode.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) colors.actionFg else colors.inkPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Accent Preset", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AccentPreset.entries.forEach { preset ->
+                            val selected = appearance.accentPreset == preset
+                            Surface(
+                                onClick = {
+                                    FeedbackController.onToggle(view)
+                                    onUpdateAppearance(appearance.copy(accentPreset = preset))
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) colors.actionBg else colors.sandSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Graphics Mode (Anti-Lag)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GraphicsMode.entries.forEach { gm ->
+                            val selected = appearance.graphicsMode == gm
+                            Surface(
+                                onClick = {
+                                    FeedbackController.onToggle(view)
+                                    onUpdateAppearance(appearance.copy(graphicsMode = gm))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.actionBg else colors.sandSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = gm.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Message Style", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MessageStyle.entries.forEach { style ->
+                            val selected = appearance.messageStyle == style
+                            Surface(
+                                onClick = {
+                                    FeedbackController.onToggle(view)
+                                    onUpdateAppearance(appearance.copy(messageStyle = style))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.actionBg else colors.sandSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text(
+                                        text = style.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Code Block Theme", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CodeBlockTheme.entries.forEach { ct ->
+                            val selected = appearance.codeBlockTheme == ct
+                            Surface(
+                                onClick = {
+                                    FeedbackController.onToggle(view)
+                                    onUpdateAppearance(appearance.copy(codeBlockTheme = ct))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.actionBg else colors.sandSurface,
+                                border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = ct.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    LabeledSlider(
+                        label = "Reading Font Scale",
+                        valueText = String.format(Locale.US, "%.2fx", appearance.fontScale),
+                        value = appearance.fontScale,
+                        range = 0.85f..1.30f,
+                        onValueChange = { onUpdateAppearance(appearance.copy(fontScale = it)) },
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Material You Accent", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                                Text("Blend Android wallpaper colors onto buttons.", style = MaterialTheme.typography.labelSmall, color = colors.mutedCaption)
+                            }
+                            Switch(
+                                checked = appearance.dynamicColor,
+                                onCheckedChange = { onUpdateAppearance(appearance.copy(dynamicColor = it)) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.actionFg,
+                                    checkedTrackColor = colors.actionBg,
+                                    uncheckedTrackColor = colors.sandSurface,
+                                ),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Subtle Chat Tint", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                            Text("Soft tonal lift on chat canvas background.", style = MaterialTheme.typography.labelSmall, color = colors.mutedCaption)
+                        }
+                        Switch(
+                            checked = appearance.subtleChatTint,
+                            onCheckedChange = { onUpdateAppearance(appearance.copy(subtleChatTint = it)) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
+                            ),
+                        )
+                    }
+                }
+            }
+
             // Live Hardware HUD
             item {
                 CreamCard {
@@ -144,11 +387,11 @@ fun SettingsMonitorScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Live Hardware Telemetry", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                        Text("Live Hardware Telemetry", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                         val (tFg, tBg) = when (profile.thermalLevel) {
-                            ThermalLevel.NOMINAL -> OptimalGreen to OptimalBg
-                            ThermalLevel.MODERATE -> InkPrimary to SandSurface
-                            ThermalLevel.SEVERE, ThermalLevel.CRITICAL -> RiskOrange to RiskBg
+                            ThermalLevel.NOMINAL -> colors.optimalFg to colors.optimalBg
+                            ThermalLevel.MODERATE -> colors.inkPrimary to colors.sandSurface
+                            ThermalLevel.SEVERE, ThermalLevel.CRITICAL -> colors.riskFg to colors.riskBg
                         }
                         Surface(shape = RoundedCornerShape(999.dp), color = tBg) {
                             Text(
@@ -162,8 +405,8 @@ fun SettingsMonitorScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     LinearProgressIndicator(
                         progress = { profile.usedRamRatio },
-                        color = GunmetalBlack,
-                        trackColor = SandSurface,
+                        color = colors.actionBg,
+                        trackColor = colors.sandSurface,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -174,16 +417,16 @@ fun SettingsMonitorScreen(
                         Text(
                             text = "Avail ${RamBudgetCalculator.formatBytes(profile.availableRamBytes)} / ${RamBudgetCalculator.formatBytes(profile.totalRamBytes)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = InkPrimary,
+                            color = colors.inkPrimary,
                         )
                         Text(
                             text = "Safe Reserve ${RamBudgetCalculator.formatBytes(profile.osSafetyReserveBytes)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MutedCaption,
+                            color = colors.mutedCaption,
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Surface(shape = RoundedCornerShape(10.dp), color = SandSurface, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = colors.sandSurface, modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -191,17 +434,17 @@ fun SettingsMonitorScreen(
                             Text(
                                 text = "Usable AI Budget: ${RamBudgetCalculator.formatBytes(profile.usableBudgetBytes)}",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = OptimalGreen,
+                                color = colors.optimalFg,
                             )
                             Text(
                                 text = "CPU: ${profile.perfCores}P + ${profile.effCores}E (${profile.logicalCores} logical) · Policy ${decodeThreads}T decode / ${prefillThreads}T prefill",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateSecondary,
+                                color = colors.slateSecondary,
                             )
                             Text(
                                 text = "Storage Free: ${RamBudgetCalculator.formatBytes(profile.freeStorageBytes)} · ${profile.vulkanVersion}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateSecondary,
+                                color = colors.slateSecondary,
                             )
                             val flags = buildList {
                                 if (profile.hasDotProd) add("dotprod")
@@ -213,13 +456,34 @@ fun SettingsMonitorScreen(
                             Text(
                                 text = "SIMD: $flags",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MutedCaption,
+                                color = colors.mutedCaption,
+                            )
+                            val engineStatus = buildString {
+                                append("Latest (.so): ")
+                                append(if (com.example.core.nativebridge.LlamaEngine.hasLatestEngine) "Ready" else "Not built")
+                                append(" · Legacy (.so): ")
+                                append(if (com.example.core.nativebridge.LlamaEngine.hasLegacyEngine) "Ready" else "Not built")
+                                append(" · Bundled: ")
+                                append(if (com.example.core.nativebridge.LlamaEngine.hasBundledEngine) "0.5.3 Ready" else "Missing")
+                            }
+                            Text(
+                                text = "Native Engines: ${if (nativeCaps.libraryLoaded) com.example.core.nativebridge.LlamaEngine.engineLabel else "Missing — tap Diagnostic"}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (nativeCaps.libraryLoaded) colors.optimalFg else colors.blockedFg,
                             )
                             Text(
-                                text = "Native Core (.so): ${if (nativeCaps.libraryLoaded) "Loaded (${com.example.core.nativebridge.LlamaEngine.engineLabel})" else "Missing — tap Diagnostic"}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (nativeCaps.libraryLoaded) OptimalGreen else BlockedRed,
+                                text = engineStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.slateSecondary,
                             )
+                            val routeReason = com.example.core.nativebridge.LlamaEngine.getActiveRouteReason()
+                            if (routeReason.isNotBlank()) {
+                                Text(
+                                    text = "Route: $routeReason",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedCaption,
+                                )
+                            }
                             Text(
                                 text = String.format(
                                     Locale.US,
@@ -231,12 +495,12 @@ fun SettingsMonitorScreen(
                                     liveMetrics.decodeTokensPerSec,
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = InkPrimary,
+                                color = colors.inkPrimary,
                             )
                             Text(
                                 text = com.example.core.nativebridge.LlamaEngine.ramRecommendationLabel(profile.totalRamBytes),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MutedCaption,
+                                color = colors.mutedCaption,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             GunmetalOutlinedButton(
@@ -249,10 +513,10 @@ fun SettingsMonitorScreen(
                 }
             }
 
-            // Power Mode selector
+            // Power Mode & Backends
             item {
                 CreamCard {
-                    Text("Power Mode", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                    Text("Power Mode", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -263,7 +527,7 @@ fun SettingsMonitorScreen(
                             Surface(
                                 onClick = { onSetPowerMode(mode) },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) GunmetalBlack else SandSurface,
+                                color = if (selected) colors.actionBg else colors.sandSurface,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
@@ -275,7 +539,7 @@ fun SettingsMonitorScreen(
                                     Text(
                                         text = mode.label.substringBefore(" "),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) CreamBackground else InkPrimary,
+                                        color = if (selected) colors.actionFg else colors.inkPrimary,
                                     )
                                 }
                             }
@@ -288,7 +552,7 @@ fun SettingsMonitorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Vulkan GPU Offload", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                            Text("Vulkan GPU Offload", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                             Text(
                                 text = if (settings.useVulkanGpu) {
                                     "Opt-in enabled — auto-falls back to CPU if unsupported."
@@ -296,7 +560,7 @@ fun SettingsMonitorScreen(
                                     "Off (CPU default) — safest across Qualcomm, MediaTek, Exynos & Tensor."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = SlateSecondary,
+                                color = colors.slateSecondary,
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -304,9 +568,9 @@ fun SettingsMonitorScreen(
                             checked = settings.useVulkanGpu,
                             onCheckedChange = onSetUseVulkanGpu,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = CreamBackground,
-                                checkedTrackColor = GunmetalBlack,
-                                uncheckedTrackColor = SandSurface,
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
                             ),
                             modifier = Modifier.testTag("vulkan_gpu_switch"),
                         )
@@ -323,20 +587,20 @@ fun SettingsMonitorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Pro Inference Controls", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                            Text("Pro Inference Controls", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                             Text(
-                                text = if (settings.proMode) "Showing sampler, KV cache, and context controls." else "Simplified Beginner Mode active.",
+                                text = if (settings.proMode) "Showing sampler, KV cache, Flash Attention, and context controls." else "Simplified Beginner Mode active.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SlateSecondary,
+                                color = colors.slateSecondary,
                             )
                         }
                         Switch(
                             checked = settings.proMode,
                             onCheckedChange = onSetProMode,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = CreamBackground,
-                                checkedTrackColor = GunmetalBlack,
-                                uncheckedTrackColor = SandSurface,
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
                             ),
                             modifier = Modifier.testTag("pro_mode_switch"),
                         )
@@ -373,15 +637,15 @@ fun SettingsMonitorScreen(
                             onValueChange = { onUpdateConfig(cfg.copy(repeatPenalty = it)) },
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("Context Length (n_ctx)", style = MaterialTheme.typography.labelLarge, color = SlateSecondary)
+                        Text("Context Length (n_ctx)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1024, 2048, 4096, 8192).forEach { ctx ->
+                            listOf(1024, 2048, 4096).forEach { ctx ->
                                 val selected = cfg.nCtx == ctx
                                 Surface(
                                     onClick = { onUpdateConfig(cfg.copy(nCtx = ctx)) },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) GunmetalBlack else SandSurface,
+                                    color = if (selected) colors.actionBg else colors.sandSurface,
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
                                     Row(
@@ -391,14 +655,14 @@ fun SettingsMonitorScreen(
                                         Text(
                                             text = "${ctx / 1024}K",
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) CreamBackground else InkPrimary,
+                                            color = if (selected) colors.actionFg else colors.inkPrimary,
                                         )
                                     }
                                 }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("KV Cache Quantization", style = MaterialTheme.typography.labelLarge, color = SlateSecondary)
+                        Text("KV Cache Quantization", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KvCacheType.entries.forEach { kv ->
@@ -406,7 +670,7 @@ fun SettingsMonitorScreen(
                                 Surface(
                                     onClick = { onUpdateConfig(cfg.copy(kvCacheType = kv)) },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) GunmetalBlack else SandSurface,
+                                    color = if (selected) colors.actionBg else colors.sandSurface,
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
                                     Row(
@@ -416,31 +680,55 @@ fun SettingsMonitorScreen(
                                         Text(
                                             text = kv.label,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) CreamBackground else InkPrimary,
+                                            color = if (selected) colors.actionFg else colors.inkPrimary,
                                         )
                                     }
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Flash Attention (Opt-in)", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                                Text(
+                                    "Disabled by default for stability on older ARM GPUs.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedCaption,
+                                )
+                            }
+                            Switch(
+                                checked = cfg.flashAttention,
+                                onCheckedChange = { onUpdateConfig(cfg.copy(flashAttention = it)) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.actionFg,
+                                    checkedTrackColor = colors.actionBg,
+                                    uncheckedTrackColor = colors.sandSurface,
+                                ),
+                            )
+                        }
                     }
                 }
             }
 
-            // Optional gated Hugging Face token (Android Keystore AES-256-GCM)
+            // Optional gated Hugging Face token
             item {
                 CreamCard {
-                    Text("Optional Hugging Face Token", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                    Text("Optional Hugging Face Token", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Only needed for gated repos. Encrypted exclusively inside Android Keystore.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SlateSecondary,
+                        color = colors.slateSecondary,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = hfTokenDraft,
                         onValueChange = { hfTokenDraft = it },
-                        placeholder = { Text("hf_...", color = MutedCaption) },
+                        placeholder = { Text("hf_...", color = colors.mutedCaption) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -454,38 +742,74 @@ fun SettingsMonitorScreen(
                 }
             }
 
-            // Experience & Tutorial
+            // Sound, Haptics & Tutorial
             item {
                 CreamCard {
+                    Text("Sound & Haptics", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("UI Sound Effects", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                            Text("Smart Haptic Feedback", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                            Text("Crisp tactile ticks on Send, Copy, Toggle & Done.", style = MaterialTheme.typography.labelSmall, color = colors.slateSecondary)
+                        }
+                        Switch(
+                            checked = settings.hapticsEnabled,
+                            onCheckedChange = {
+                                onSetHapticsEnabled(it)
+                                if (it) FeedbackController.onToggle(view)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
+                            ),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("UI Sound Effects (Opt-in)", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
                             Text(
-                                text = "Subtle offline chime on startup, tabs, and tutorial steps.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SlateSecondary,
+                                text = "Tiny SoundPool cues. Off by default & auto-skipped on Lite devices.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.slateSecondary,
                             )
                         }
                         Switch(
-                            checked = soundEnabled,
-                            onCheckedChange = {
-                                soundEnabled = it
-                                com.example.core.audio.UiSoundEffects.enabled = it
-                            },
+                            checked = settings.soundEnabled,
+                            onCheckedChange = { onSetSoundSettings(it, settings.soundVolume) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = CreamBackground,
-                                checkedTrackColor = GunmetalBlack,
-                                uncheckedTrackColor = SandSurface,
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
                             ),
+                        )
+                    }
+                    if (settings.soundEnabled) {
+                        LabeledSlider(
+                            label = "Sound Volume",
+                            valueText = "${(settings.soundVolume * 100).toInt()}%",
+                            value = settings.soundVolume,
+                            range = 0.05f..1.0f,
+                            onValueChange = { onSetSoundSettings(true, it) },
+                        )
+                        GunmetalOutlinedButton(
+                            text = "Test Chime",
+                            onClick = { UiSoundEngine.play(context, UiSoundEngine.Cue.COMPLETE) },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     GunmetalOutlinedButton(
-                        text = "Replay Basic Tutorial",
+                        text = "Replay 3-Step Onboarding",
                         onClick = onReplayTutorial,
                         modifier = Modifier.fillMaxWidth().testTag("replay_tutorial_btn"),
                     )
@@ -495,12 +819,12 @@ fun SettingsMonitorScreen(
             // Privacy Panic Wipe
             item {
                 CreamCard {
-                    Text("Zero-Footprint Panic Wipe", style = MaterialTheme.typography.titleMedium, color = InkPrimary)
+                    Text("Zero-Footprint Panic Wipe", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Instantly clear encrypted conversations without deleting downloaded weights, or perform a full device wipe.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SlateSecondary,
+                        color = colors.slateSecondary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -512,8 +836,8 @@ fun SettingsMonitorScreen(
                         Surface(
                             onClick = { showNuclearDialog = true },
                             shape = RoundedCornerShape(14.dp),
-                            color = CardWhite,
-                            border = BorderStroke(1.dp, BlockedRed),
+                            color = colors.card,
+                            border = BorderStroke(1.dp, colors.blockedFg),
                             modifier = Modifier.weight(1f).height(48.dp),
                         ) {
                             Row(
@@ -523,13 +847,14 @@ fun SettingsMonitorScreen(
                                 Text(
                                     text = "Full Wipe",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = BlockedRed,
+                                    color = colors.blockedFg,
                                 )
                             }
                         }
                     }
                 }
             }
+
             // About & Developer Credit
             item {
                 CreamCard {
@@ -541,13 +866,13 @@ fun SettingsMonitorScreen(
                         Text(
                             text = stringResource(id = R.string.developer_credit_title),
                             style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
+                            color = colors.inkPrimary,
                         )
-                        Surface(shape = RoundedCornerShape(999.dp), color = SandSurface) {
+                        Surface(shape = RoundedCornerShape(999.dp), color = colors.sandSurface) {
                             Text(
                                 text = "100% Offline",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = GunmetalBlack,
+                                color = colors.inkPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
@@ -555,7 +880,7 @@ fun SettingsMonitorScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = SandSurface,
+                        color = colors.sandSurface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -570,7 +895,7 @@ fun SettingsMonitorScreen(
                                 modifier = Modifier
                                     .size(72.dp)
                                     .clip(CircleShape)
-                                    .border(2.dp, GunmetalBlack, CircleShape),
+                                    .border(2.dp, colors.inkPrimary, CircleShape),
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(
@@ -580,17 +905,17 @@ fun SettingsMonitorScreen(
                                 Text(
                                     text = stringResource(id = R.string.developer_name),
                                     style = MaterialTheme.typography.titleLarge,
-                                    color = InkPrimary,
+                                    color = colors.inkPrimary,
                                 )
                                 Text(
                                     text = "Developer & YouTuber · ${stringResource(id = R.string.developer_age)}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = SlateSecondary,
+                                    color = colors.slateSecondary,
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = GunmetalBlack,
+                                    color = colors.actionBg,
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -600,13 +925,13 @@ fun SettingsMonitorScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.PlayCircleOutline,
                                             contentDescription = null,
-                                            tint = CreamBackground,
+                                            tint = colors.actionFg,
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
                                             text = "YouTube: ${stringResource(id = R.string.developer_youtube)}",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = CreamBackground,
+                                            color = colors.actionFg,
                                         )
                                     }
                                 }
@@ -617,7 +942,7 @@ fun SettingsMonitorScreen(
                     Text(
                         text = stringResource(id = R.string.developer_credit_body),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SlateSecondary,
+                        color = colors.slateSecondary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
@@ -632,19 +957,19 @@ fun SettingsMonitorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.CalendarToday,
                                 contentDescription = null,
-                                tint = MutedCaption,
+                                tint = colors.mutedCaption,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = "Photo & App Built: ${stringResource(id = R.string.developer_date)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MutedCaption,
+                                color = colors.mutedCaption,
                             )
                         }
                         Text(
                             text = "/about",
                             style = MaterialTheme.typography.labelLarge,
-                            color = SlateSecondary,
+                            color = colors.slateSecondary,
                         )
                     }
                 }
@@ -656,13 +981,13 @@ fun SettingsMonitorScreen(
     if (showNuclearDialog) {
         AlertDialog(
             onDismissRequest = { showNuclearDialog = false },
-            containerColor = CardWhite,
-            title = { Text("Full Nuclear Wipe?", style = MaterialTheme.typography.titleLarge, color = InkPrimary) },
+            containerColor = colors.card,
+            title = { Text("Full Nuclear Wipe?", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary) },
             text = {
                 Text(
                     "This deletes all encrypted chats, settings, Keystore master key, and downloaded model files.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SlateSecondary,
+                    color = colors.slateSecondary,
                 )
             },
             confirmButton = {
@@ -676,7 +1001,7 @@ fun SettingsMonitorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNuclearDialog = false }) {
-                    Text("Cancel", color = GunmetalBlack)
+                    Text("Cancel", color = colors.inkPrimary)
                 }
             },
         )
@@ -691,22 +1016,23 @@ private fun LabeledSlider(
     range: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
 ) {
+    val colors = VaultTheme.colors
     Column(modifier = Modifier.padding(top = 6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = SlateSecondary)
-            Text(valueText, style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+            Text(valueText, style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
         }
         Slider(
             value = value,
             onValueChange = onValueChange,
             valueRange = range,
             colors = SliderDefaults.colors(
-                thumbColor = GunmetalBlack,
-                activeTrackColor = GunmetalBlack,
-                inactiveTrackColor = SandSurface,
+                thumbColor = colors.actionBg,
+                activeTrackColor = colors.actionBg,
+                inactiveTrackColor = colors.sandSurface,
             ),
         )
     }

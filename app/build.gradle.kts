@@ -8,14 +8,20 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-// Native C++20 llama.cpp build is ENABLED BY DEFAULT (arm64-v8a) when llama.cpp sources and
-// Android NDK/CMake are present (e.g. GitHub Actions CI or local Android Studio with NDK).
+// Unified native C++20 llama.cpp build (libllama_latest.so with ggml + clip/mtmd, arm64-v8a)
+// is enabled automatically when a llama.cpp source tree and Android NDK/CMake are present
+// (e.g. GitHub Actions CI or local Android Studio with NDK r27).
 // Override explicitly with `-PenableNativeBuild=false` or `-PenableNativeBuild=true`.
 val explicitNativeFlag: Boolean? =
     providers.gradleProperty("enableNativeBuild").orNull?.toBooleanStrictOrNull()
-val llamaSourcePresent: Boolean =
+val llamaLatestSourcePresent: Boolean =
     file("${projectDir}/src/main/cpp/llama.cpp/CMakeLists.txt").exists() ||
-        file("${rootDir}/native-core/third_party/llama.cpp/CMakeLists.txt").exists()
+        file("${projectDir}/src/main/cpp/llama_latest/CMakeLists.txt").exists() ||
+        file("${rootDir}/native-core/third_party/llama_latest/CMakeLists.txt").exists()
+val llamaLegacySourcePresent: Boolean =
+    file("${projectDir}/src/main/cpp/llama_legacy/CMakeLists.txt").exists() ||
+        file("${rootDir}/native-core/third_party/llama_legacy/CMakeLists.txt").exists()
+val llamaSourcePresent: Boolean = llamaLatestSourcePresent
 val sdkRootPath: String? = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
 val hasNdkToolchain: Boolean = sdkRootPath?.let { root ->
     file("${root}/ndk").listFiles()?.isNotEmpty() == true &&
@@ -24,6 +30,14 @@ val hasNdkToolchain: Boolean = sdkRootPath?.let { root ->
 val enableNativeBuild: Boolean = explicitNativeFlag ?: (llamaSourcePresent && hasNdkToolchain)
 val enableVulkanBackend: Boolean =
     providers.gradleProperty("enableVulkan").orNull?.toBooleanStrictOrNull() ?: false
+val enableMultimodalBackend: Boolean =
+    providers.gradleProperty("enableMultimodal").orNull?.toBooleanStrictOrNull() ?: true
+val nativeAbiList: List<String> = providers.gradleProperty("nativeAbis")
+    .orNull
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a")
 
 android {
   namespace = "com.example"
@@ -39,11 +53,14 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     buildConfigField("boolean", "NATIVE_CORE_ENABLED", enableNativeBuild.toString())
+    buildConfigField("boolean", "NATIVE_LATEST_ENABLED", (enableNativeBuild && llamaLatestSourcePresent).toString())
+    buildConfigField("boolean", "NATIVE_LEGACY_ENABLED", "false")
+    buildConfigField("boolean", "NATIVE_MULTIMODAL_ENABLED", (enableNativeBuild && enableMultimodalBackend).toString())
     buildConfigField("boolean", "STRICT_ZERO_TELEMETRY", "true")
 
     if (enableNativeBuild) {
       ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        abiFilters += nativeAbiList
       }
       externalNativeBuild {
         cmake {
@@ -52,15 +69,8 @@ android {
               "-DCMAKE_BUILD_TYPE=Release",
               "-DANDROID_STL=c++_shared",
               "-DANDROID_PLATFORM=android-26",
-              "-DGGML_OPENMP=OFF",
-              "-DGGML_NATIVE=OFF",
-              "-DGGML_LLAMAFILE=OFF",
+              "-DLOCALVAULT_ENABLE_MULTIMODAL=${if (enableMultimodalBackend) "ON" else "OFF"}",
               "-DLOCALVAULT_ENABLE_VULKAN=${if (enableVulkanBackend) "ON" else "OFF"}",
-              "-DLLAMA_OPENSSL=OFF",
-              "-DLLAMA_CURL=OFF",
-              "-DLLAMA_BUILD_TESTS=OFF",
-              "-DLLAMA_BUILD_EXAMPLES=OFF",
-              "-DLLAMA_BUILD_SERVER=OFF",
           )
         }
       }
@@ -163,6 +173,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)

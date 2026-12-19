@@ -6,10 +6,13 @@ import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.audio.UiSoundEffects
+import com.example.core.audio.UiSoundEngine
 import com.example.core.diagnostics.LocalDiagnosticLogger
+import com.example.core.feedback.FeedbackController
 import com.example.core.hardware.DeviceProfiler
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.nativebridge.LlamaEngine
+import com.example.core.performance.UiPerformanceProfile
 import com.example.core.nativebridge.LlamaMetrics
 import com.example.core.nativebridge.LlamaStreamCallback
 import com.example.core.nativebridge.NativeCapabilities
@@ -23,6 +26,9 @@ import com.example.data.download.ModelDownloadManager
 import com.example.data.hub.GgufHeaderParser
 import com.example.data.hub.HubModelFile
 import com.example.data.hub.HuggingFaceRepository
+import com.example.data.hub.ModelRegistryPairing
+import com.example.data.hub.RecommendedModelPreset
+import com.example.data.hub.RecommendedModels
 import com.example.data.hub.dto.HfModelSummaryDto
 import com.example.data.local.AppSettings
 import com.example.data.local.InstalledModelEntity
@@ -30,21 +36,29 @@ import com.example.data.local.LocalVaultDatabase
 import com.example.data.local.SettingsPreferences
 import com.example.data.local.StudioArtifactEntity
 import com.example.data.repository.ChatMessage
+import com.example.data.repository.ChatSession
 import com.example.data.repository.LocalVaultRepository
 import com.example.data.saf.SafModelImporter
+import com.example.domain.model.AppAppearanceConfig
+import com.example.domain.model.ChatTemplateFormat
+import com.example.domain.model.EnginePreference
 import com.example.domain.model.DeviceTier
 import com.example.domain.model.GgufMetadata
+import com.example.domain.model.GgufModelRole
+import com.example.domain.model.GraphicsMode
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.InferenceConfig
 import com.example.domain.model.ModelArchEstimate
 import com.example.domain.model.PowerMode
 import com.example.domain.model.RamGuardrailDecision
+import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThermalLevel
 import com.example.domain.model.WatchdogQuarantine
 import com.example.ui.components.DEVELOPER_INFO_MARKDOWN
 import com.example.ui.components.isDeveloperInfoCommand
 import com.example.ui.components.stripMarkdownToPlainText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -52,12 +66,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 data class HubUiState(
     val query: String = "",
@@ -70,6 +88,7 @@ data class HubUiState(
     val loadingRepoId: String? = null,
     val inspectingUrl: String? = null,
     val inspectedHeaders: Map<String, GgufMetadata> = emptyMap(),
+    val resolvingPresetKey: String? = null,
 )
 
 data class ChatUiState(
@@ -102,6 +121,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         okHttpClient = hfRepo.downloadClient,
         tokenProvider = { cachedToken.ifBlank { null } },
         onCompleted = { task, file, meta ->
+            val preflight = withContext(Dispatchers.IO) {
+                GgufHeaderParser.inspectForSmartRoute(
+                    file = file,
+                    expectedSizeBytes = task.expectedSizeBytes,
+                    validateTensors = true,
+                )
+            }
+            val effMeta = preflight.metadata ?: meta
             val entity = InstalledModelEntity(
                 id = task.id,
                 repoId = task.repoId,
@@ -109,19 +136,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 fileName = task.fileName,
                 localPath = file.absolutePath,
                 sizeBytes = file.length(),
-                quantLabel = meta?.fileTypeLabel?.takeIf { it != "GGUF" } ?: task.quantLabel,
-                architecture = meta?.architecture ?: task.fileName.substringAfterLast('.', "model"),
-                contextLength = meta?.contextLength ?: 4096,
-                blockCount = meta?.blockCount ?: 28,
-                kvHeadCount = meta?.kvHeadCount ?: 4,
-                headCount = meta?.headCount ?: 32,
-                embeddingLength = meta?.embeddingLength ?: 2048,
-                chatTemplate = meta?.chatTemplate ?: "Auto / ChatML",
-                modality = inferModality(task.repoId, task.fileName),
+                quantLabel = effMeta?.fileTypeLabel?.takeIf { it != "GGUF" } ?: task.quantLabel,
+                architecture = effMeta?.architecture ?: task.fileName.substringAfterLast('.', "model"),
+                contextLength = effMeta?.contextLength ?: 4096,
+                blockCount = effMeta?.blockCount ?: 28,
+                kvHeadCount = effMeta?.kvHeadCount ?: 4,
+                headCount = effMeta?.headCount ?: 32,
+                embeddingLength = effMeta?.embeddingLength ?: 2048,
+                chatTemplate = effMeta?.chatTemplate ?: "Auto / ChatML",
+                modality = when (preflight.role) {
+                    GgufModelRole.VISION_LANGUAGE_MODEL, GgufModelRole.VISION_PROJECTOR -> "Vision"
+                    GgufModelRole.EMBEDDING -> "Embedding"
+                    GgufModelRole.AUDIO_TTS -> "Audio"
+                    else -> inferModality(task.repoId, task.fileName)
+                },
+                modelRole = preflight.role.key,
+                expectedSizeBytes = task.expectedSizeBytes,
+                isEmbeddingModel = preflight.isEmbedding,
             )
             repository.upsertModel(entity)
+            runAutoPairingPass(installedModels.value + entity)
             UiSoundEffects.playCompleteChime(context)
-            _toastMessage.value = "Downloaded & ready: ${entity.fileName}"
+            val compat = preflight.tensorCompat
+            _toastMessage.value = when {
+                preflight.role == GgufModelRole.VISION_PROJECTOR ->
+                    "Vision projector downloaded & auto-paired with matching VLM."
+                preflight.role == GgufModelRole.SPLIT_SHARD ->
+                    "Split GGUF shard saved. Download a single merged GGUF file to run."
+                preflight.role == GgufModelRole.EMBEDDING ->
+                    "Embedding model ready (embeddings=true; chat disabled)."
+                compat != null && !compat.isCompatible ->
+                    "Downloaded ${entity.fileName}, but it uses an unsupported GGUF format. Tap Load for details."
+                else -> "Downloaded & ready: ${entity.fileName}"
+            }
             refreshHardwareProfile()
         },
     )
@@ -188,8 +235,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _chatState = MutableStateFlow(ChatUiState())
     val chatState: StateFlow<ChatUiState> = _chatState.asStateFlow()
 
-    val chatMessages: StateFlow<List<ChatMessage>> = repository.observeMessages("default_session")
+    val chatSessions: StateFlow<List<ChatSession>> = repository.chatSessions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val chatMessages: StateFlow<List<ChatMessage>> = _chatState
+        .map { it.sessionId }
+        .distinctUntilChanged()
+        .flatMapLatest { sid -> repository.observeMessages(sid) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeGgufMetadata = MutableStateFlow<GgufMetadata?>(null)
+    val activeGgufMetadata: StateFlow<GgufMetadata?> = _activeGgufMetadata.asStateFlow()
+
+    private val _activeStopSequences = MutableStateFlow<List<String>>(emptyList())
+    val activeStopSequences: StateFlow<List<String>> = _activeStopSequences.asStateFlow()
 
     private val _quarantinedAlert = MutableStateFlow<WatchdogQuarantine?>(null)
     val quarantinedAlert: StateFlow<WatchdogQuarantine?> = _quarantinedAlert.asStateFlow()
@@ -205,6 +265,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isBenchmarking = MutableStateFlow(false)
     val isBenchmarking: StateFlow<Boolean> = _isBenchmarking.asStateFlow()
+
+    private val _sharedIncomingText = MutableStateFlow<String?>(null)
+    val sharedIncomingText: StateFlow<String?> = _sharedIncomingText.asStateFlow()
+
+    private val _quickVoiceTrigger = MutableStateFlow(false)
+    val quickVoiceTrigger: StateFlow<Boolean> = _quickVoiceTrigger.asStateFlow()
+
+    data class PendingDeletedChat(
+        val sessionId: String,
+        val title: String,
+        val modelId: String?,
+        val messages: List<ChatMessage>,
+        val wasPinned: Boolean,
+    )
+
+    private val _undoDeletedChat = MutableStateFlow<PendingDeletedChat?>(null)
+    val undoDeletedChat: StateFlow<PendingDeletedChat?> = _undoDeletedChat.asStateFlow()
 
     private var generationJob: Job? = null
     private var tts: TextToSpeech? = null
@@ -236,6 +313,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settings.collect { s ->
                 cachedToken = s.hfTokenPlain
                 VaultNetworkLock.setLocked(s.vaultLocked)
+                FeedbackController.hapticsEnabled = s.hapticsEnabled
+                UiPerformanceProfile.evaluate(context, s.appearance.graphicsMode)
+                UiSoundEngine.configure(context, s.soundEnabled, s.soundVolume)
             }
         }
         viewModelScope.launch {
@@ -325,6 +405,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefs.setPowerMode(mode) }
     }
 
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            val next = settings.value.appearance.copy(themeMode = mode)
+            prefs.updateAppearance(next)
+        }
+    }
+
+    fun updateAppearance(config: AppAppearanceConfig) {
+        viewModelScope.launch {
+            prefs.updateAppearance(config)
+            UiPerformanceProfile.applyOverride(config.graphicsMode)
+        }
+    }
+
+    fun resetAppearanceToDefault() {
+        viewModelScope.launch {
+            val def = AppAppearanceConfig()
+            prefs.updateAppearance(def)
+            UiPerformanceProfile.applyOverride(def.graphicsMode)
+            _toastMessage.value = "Restored signature Gunmetal Cream theme"
+        }
+    }
+
+    fun setGraphicsMode(mode: GraphicsMode) {
+        viewModelScope.launch {
+            val next = settings.value.appearance.copy(graphicsMode = mode)
+            prefs.updateAppearance(next)
+            UiPerformanceProfile.applyOverride(mode)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        FeedbackController.hapticsEnabled = enabled
+        viewModelScope.launch { prefs.setHapticsEnabled(enabled) }
+    }
+
+    fun setSoundSettings(enabled: Boolean, volume: Float) {
+        UiSoundEngine.configure(context, enabled, volume)
+        viewModelScope.launch { prefs.setSoundSettings(enabled, volume) }
+    }
+
+    fun markWhatsNewSeen(versionCode: Int) {
+        viewModelScope.launch { prefs.setLastSeenVersionCode(versionCode) }
+    }
+
+    fun togglePinSession(sessionId: String) {
+        viewModelScope.launch {
+            val current = settings.value.pinnedSessionIds
+            val next = if (sessionId in current) current - sessionId else current + sessionId
+            prefs.setPinnedSessionIds(next)
+            _toastMessage.value = if (sessionId in next) "Chat pinned" else "Chat unpinned"
+        }
+    }
+
+    fun saveDraft(sessionId: String, text: String) {
+        viewModelScope.launch {
+            prefs.saveSessionDraft(sessionId, text)
+        }
+    }
+
+    fun setSharedIncomingText(text: String?) {
+        _sharedIncomingText.value = text?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun consumeSharedIncomingText() {
+        _sharedIncomingText.value = null
+    }
+
+    fun triggerQuickVoice() {
+        _quickVoiceTrigger.value = true
+    }
+
+    fun consumeQuickVoiceTrigger() {
+        _quickVoiceTrigger.value = false
+    }
+
     fun saveHfToken(token: String) {
         viewModelScope.launch {
             prefs.saveHfToken(token)
@@ -334,6 +490,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateInferenceConfig(config: InferenceConfig) {
         viewModelScope.launch { prefs.updateInferenceConfig(config) }
+    }
+
+    fun createNewChat() {
+        if (_chatState.value.isGenerating) stopGeneration()
+        val newId = "session_${UUID.randomUUID().toString().take(12)}"
+        _chatState.update {
+            it.copy(
+                sessionId = newId,
+                streamingText = "",
+                attachedImageUri = null,
+                liveTokenCount = 0,
+                liveTokensPerSec = 0.0,
+            )
+        }
+        _toastMessage.value = "New private chat started"
+    }
+
+    fun selectChatSession(sessionId: String) {
+        if (_chatState.value.sessionId == sessionId) return
+        if (_chatState.value.isGenerating) stopGeneration()
+        _chatState.update {
+            it.copy(
+                sessionId = sessionId,
+                streamingText = "",
+                attachedImageUri = null,
+            )
+        }
+    }
+
+    fun renameChatSession(sessionId: String, newTitle: String) {
+        viewModelScope.launch {
+            repository.renameSession(sessionId, newTitle)
+            _toastMessage.value = "Chat renamed"
+        }
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        viewModelScope.launch {
+            val existingSession = chatSessions.value.firstOrNull { it.id == sessionId }
+            val snapshotMsgs = withContext(Dispatchers.IO) { repository.getMessagesSnapshot(sessionId) }
+            val wasPinned = sessionId in settings.value.pinnedSessionIds
+            val wasActive = _chatState.value.sessionId == sessionId
+            if (wasActive && _chatState.value.isGenerating) stopGeneration()
+            repository.deleteSession(sessionId)
+            if (wasPinned) {
+                prefs.setPinnedSessionIds(settings.value.pinnedSessionIds - sessionId)
+            }
+            if (wasActive) {
+                val next = chatSessions.value.firstOrNull { it.id != sessionId }?.id ?: "session_${UUID.randomUUID().toString().take(12)}"
+                _chatState.update { it.copy(sessionId = next, streamingText = "", attachedImageUri = null) }
+            }
+            _undoDeletedChat.value = PendingDeletedChat(
+                sessionId = sessionId,
+                title = existingSession?.title ?: "Deleted Chat",
+                modelId = existingSession?.modelId,
+                messages = snapshotMsgs,
+                wasPinned = wasPinned,
+            )
+        }
+    }
+
+    fun restoreDeletedChat() {
+        val pending = _undoDeletedChat.value ?: return
+        _undoDeletedChat.value = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.ensureSession(pending.sessionId, pending.title, pending.modelId)
+                pending.messages.forEach { m ->
+                    repository.addMessage(
+                        sessionId = pending.sessionId,
+                        role = m.role,
+                        content = m.content,
+                        imageUri = m.imageUri,
+                        tokensPerSec = m.tokensPerSec,
+                        latencyMs = m.latencyMs,
+                    )
+                }
+            }
+            if (pending.wasPinned) {
+                prefs.setPinnedSessionIds(settings.value.pinnedSessionIds + pending.sessionId)
+            }
+            _chatState.update { it.copy(sessionId = pending.sessionId) }
+            _toastMessage.value = "Chat restored"
+        }
+    }
+
+    fun dismissUndoDeletedChat() {
+        _undoDeletedChat.value = null
+    }
+
+    fun exportChatSession(sessionId: String, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val md = withContext(Dispatchers.IO) { repository.exportSessionAsMarkdown(sessionId) }
+            if (md.isBlank()) {
+                _toastMessage.value = "Nothing to export yet"
+            } else {
+                onReady(md)
+            }
+        }
     }
 
     fun clearWatchdogAlert(clearQuarantine: Boolean) {
@@ -351,6 +606,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectHubCategory(category: String) {
         _hubState.update { it.copy(selectedCategory = category) }
+        searchHub()
+    }
+
+    fun openHubForRecommendation(categoryHubKey: String, query: String) {
+        _hubState.update {
+            it.copy(
+                selectedCategory = categoryHubKey,
+                query = query,
+                expandedRepoId = null,
+            )
+        }
         searchHub()
     }
 
@@ -433,6 +699,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = "Starting download: ${file.fileName}"
     }
 
+    /**
+     * Downloads any recommended preset directly inside the app.
+     * Pre-verified direct presets start immediately; other curated presets first resolve
+     * the exact real file inside the Hugging Face repo tree (with an in-app search fallback)
+     * so users never get bounced to a browser or hit a 404.
+     */
+    fun downloadRecommendedPreset(preset: RecommendedModelPreset) {
+        if (VaultNetworkLock.isLocked.value) {
+            _toastMessage.value = "Vault Mode is ON — tap 'Offline' in the top bar to switch to 'Hub On' and download."
+            return
+        }
+        if (preset.isDirectDownload) {
+            startDownload(preset.file)
+            return
+        }
+        val presetKey = "${preset.file.repoId}::${preset.file.fileName}"
+        if (_hubState.value.resolvingPresetKey == presetKey) return
+
+        UiSoundEffects.playSoftTick(context)
+        viewModelScope.launch {
+            _hubState.update { it.copy(resolvingPresetKey = presetKey) }
+            try {
+                // Step 1: Use cached repo tree if already fetched, else query Hugging Face API directly in-app.
+                var resolvedFile: HubModelFile? = _hubState.value.repoFiles[preset.file.repoId]
+                    ?.let { RecommendedModels.selectBestFileForPreset(it, preset) }
+
+                var lastError: String? = null
+                if (resolvedFile == null) {
+                    val primaryTree = hfRepo.listDownloadableFiles(preset.file.repoId)
+                    primaryTree.onSuccess { files ->
+                        _hubState.update { it.copy(repoFiles = it.repoFiles + (preset.file.repoId to files)) }
+                        resolvedFile = RecommendedModels.selectBestFileForPreset(files, preset)
+                    }.onFailure { err ->
+                        lastError = err.message
+                    }
+                }
+
+                // Step 2: If repo renamed/missing, search Hugging Face in-app for the closest matching repo.
+                if (resolvedFile == null) {
+                    val fallbackSearch = hfRepo.searchModels(
+                        query = preset.searchQuery,
+                        categoryFilter = preset.category.hubKey,
+                        limit = 5,
+                    )
+                    val candidates = fallbackSearch.getOrNull().orEmpty()
+                    for (repo in candidates) {
+                        val repoTree = hfRepo.listDownloadableFiles(repo.id).getOrNull().orEmpty()
+                        if (repoTree.isNotEmpty()) {
+                            val best = RecommendedModels.selectBestFileForPreset(repoTree, preset)
+                            if (best != null) {
+                                _hubState.update { it.copy(repoFiles = it.repoFiles + (repo.id to repoTree)) }
+                                resolvedFile = best
+                                break
+                            }
+                        }
+                    }
+                }
+
+                val finalFile = resolvedFile
+                if (finalFile != null) {
+                    UiSoundEffects.playStepChime(context)
+                    downloadManager.startOrResume(finalFile)
+                    _toastMessage.value = "Downloading inside app: ${finalFile.fileName}"
+                } else {
+                    _toastMessage.value = lastError
+                        ?: "Could not locate a downloadable file for ${preset.title}. Try searching in Hub."
+                }
+            } finally {
+                _hubState.update {
+                    if (it.resolvingPresetKey == presetKey) it.copy(resolvingPresetKey = null) else it
+                }
+            }
+        }
+    }
+
     fun retryDownload(id: String) {
         if (VaultNetworkLock.isLocked.value) {
             _toastMessage.value = "Vault Mode is ON — switch to 'Hub On' first to retry."
@@ -459,7 +800,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = "Importing local model…"
             val result = safImporter.importModel(uri)
             result.onSuccess { imported ->
-                val meta = imported.metadata
+                val preflight = withContext(Dispatchers.IO) {
+                    GgufHeaderParser.inspectForSmartRoute(
+                        file = imported.localFile,
+                        expectedSizeBytes = 0L,
+                        validateTensors = true,
+                    )
+                }
+                val meta = preflight.metadata ?: imported.metadata
                 val entity = InstalledModelEntity(
                     id = "local::${imported.localFile.name}",
                     repoId = "local-import",
@@ -475,14 +823,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     headCount = meta?.headCount ?: 32,
                     embeddingLength = meta?.embeddingLength ?: 2048,
                     chatTemplate = meta?.chatTemplate ?: "Auto / ChatML",
-                    modality = inferModality("", imported.displayName),
+                    modality = when (preflight.role) {
+                        GgufModelRole.VISION_LANGUAGE_MODEL, GgufModelRole.VISION_PROJECTOR -> "Vision"
+                        GgufModelRole.EMBEDDING -> "Embedding"
+                        GgufModelRole.AUDIO_TTS -> "Audio"
+                        else -> inferModality("", imported.displayName)
+                    },
+                    modelRole = preflight.role.key,
+                    isEmbeddingModel = preflight.isEmbedding,
                 )
                 repository.upsertModel(entity)
-                _toastMessage.value = "Imported ${imported.displayName}"
+                runAutoPairingPass(installedModels.value + entity)
+                val compat = preflight.tensorCompat
+                _toastMessage.value = when {
+                    preflight.role == GgufModelRole.VISION_PROJECTOR ->
+                        "Imported vision projector & checked VLM auto-pairing."
+                    preflight.role == GgufModelRole.EMBEDDING ->
+                        "Imported embedding model (chat disabled; embeddings=true)."
+                    preflight.role == GgufModelRole.SPLIT_SHARD ->
+                        "Imported split shard — download a merged single-file GGUF."
+                    compat != null && !compat.isCompatible ->
+                        "Imported ${imported.displayName}, but its GGUF tensor type isn't supported yet."
+                    else -> "Imported ${imported.displayName}"
+                }
                 refreshHardwareProfile()
             }.onFailure { err ->
                 _toastMessage.value = err.message ?: "Import failed"
             }
+        }
+    }
+
+    private suspend fun runAutoPairingPass(models: List<InstalledModelEntity>) {
+        val pairings = ModelRegistryPairing.computeAutoPairings(models)
+        for ((baseId, projector) in pairings) {
+            runCatching { repository.updateMmprojPairing(baseId, projector.id, projector.localPath) }
         }
     }
 
@@ -548,10 +922,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _chatState.update { it.copy(isModelLoading = true) }
         val profile = _hardwareProfile.value
-        val maxCtx = LlamaEngine.recommendedMaxCtx(profile.totalRamBytes)
+        val maxCtx = LlamaEngine.recommendedMaxCtx(profile.totalRamBytes, profile.availableRamBytes)
         val safeCtx = decision.adjustedCtx.coerceIn(512, maxCtx)
         val threads = LlamaEngine.optimalThreads()
+        val cfgNow = settings.value.inferenceConfig
         val wantVulkan = settings.value.useVulkanGpu
+
+        val enginePref = EnginePreference.fromKey(model.enginePreference)
+        val pairings = ModelRegistryPairing.computeAutoPairings(installedModels.value)
+        val resolvedMmprojPath = model.pairedMmprojPath?.takeIf { File(it).exists() }
+            ?: pairings[model.id]?.localPath?.takeIf { File(it).exists() }
 
         watchdog.beginModelLoad(model.id, model.displayName)
         val status = withContext(Dispatchers.IO) {
@@ -561,18 +941,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 nThreads = threads,
                 useMmap = true,
                 useVulkanGpu = wantVulkan,
+                flashAttn = cfgNow.flashAttention,
+                enginePreference = enginePref,
+                mmprojPath = resolvedMmprojPath,
+                expectedSizeBytes = model.expectedSizeBytes,
             )
         }
         watchdog.endModelLoadSuccess()
         val metrics = LlamaEngine.getMetrics()
         _liveNativeMetrics.value = metrics
+        _activeGgufMetadata.value = LlamaEngine.getActiveMetadata()
+        _activeStopSequences.value = LlamaEngine.getActiveStopSequences()
 
         val loadErrDetail = if (status != LlamaEngine.STATUS_OK) {
             LlamaEngine.getLastLoadError()?.let { " | $it" }.orEmpty()
         } else ""
         LocalDiagnosticLogger.logEvent(
             context = context,
-            tag = if (status == LlamaEngine.STATUS_OK) "MODEL_READY" else "MODEL_LOAD_FAIL",
+            tag = when (status) {
+                LlamaEngine.STATUS_OK -> "MODEL_READY"
+                LlamaEngine.STATUS_UNSUPPORTED_MODEL -> "MODEL_UNSUPPORTED"
+                else -> "MODEL_LOAD_FAIL"
+            },
             message = "status=$status$loadErrDetail",
             modelFile = model.fileName,
             nCtx = if (metrics.activeCtx > 0) metrics.activeCtx else safeCtx,
@@ -583,34 +973,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return when (status) {
             LlamaEngine.STATUS_OK -> {
                 prefs.setActiveModelId(model.id)
+                val isEmbedLoaded = LlamaEngine.isActiveModelEmbedding()
+                val roleLoaded = LlamaEngine.getActiveModelRole()
                 _chatState.update {
                     it.copy(
                         isModelLoading = false,
                         loadedModelId = model.id,
-                        statusBanner = null,
+                        statusBanner = if (isEmbedLoaded) {
+                            "Embedding mode active (embeddings=true) — chat completion disabled."
+                        } else null,
                     )
                 }
-                _toastMessage.value = if (preflight.warning != null || decision.autoAdjusted) {
-                    "${model.displayName} ready (${metrics.activeCtx.takeIf { it > 0 } ?: safeCtx} ctx · ${threads}T · ${metrics.activeBackend})"
-                } else {
-                    "${model.displayName} ready (${safeCtx} ctx · ${threads}T · ${metrics.activeBackend})"
+                val loadedMeta = LlamaEngine.getActiveMetadata()
+                val tmplSuffix = if (isEmbedLoaded) " · Embedding" else loadedMeta?.chatTemplate?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                val engLabel = LlamaEngine.getActiveEngine()?.shortLabel?.let { " · $it" }.orEmpty()
+                val visionTag = if (LlamaEngine.isActiveVisionProjectorLoaded()) " · +Vision" else ""
+                _toastMessage.value = "${model.displayName} ready (${metrics.activeCtx.takeIf { it > 0 } ?: safeCtx} ctx · ${threads}T$engLabel$visionTag$tmplSuffix)"
+                runCatching {
+                    repository.updateModelClassification(
+                        model.id,
+                        roleLoaded.key,
+                        isEmbedLoaded,
+                        when (roleLoaded) {
+                            GgufModelRole.VISION_LANGUAGE_MODEL -> "Vision"
+                            GgufModelRole.EMBEDDING -> "Embedding"
+                            GgufModelRole.AUDIO_TTS -> "Audio"
+                            else -> model.modality
+                        },
+                    )
                 }
                 true
             }
+            LlamaEngine.STATUS_UNSUPPORTED_MODEL -> {
+                _chatState.update { it.copy(isModelLoading = false) }
+                val detail = LlamaEngine.getLastLoadError()
+                    ?: "This file cannot be loaded directly into the chat inference engine."
+                _toastMessage.value = "Smart Route stopped load — tap dialog for details."
+                _nativeDiagnosticError.value = buildString {
+                    appendLine("Smart Route Diagnostic")
+                    appendLine("Model: ${model.fileName}")
+                    appendLine("Engine: ${LlamaEngine.engineLabel}")
+                    appendLine()
+                    appendLine(detail)
+                    appendLine()
+                    appendLine("Recommended Fixes:")
+                    appendLine("• For Vision projectors (mmproj-*.gguf): keep paired with its base VLM model.")
+                    appendLine("• For split shards (-00001-of-00002.gguf): download a single merged GGUF.")
+                    appendLine("• For unsupported quants/architectures: pick Q4_K_M, Q4_0, Q5_K_M, Q8_0, or IQ4_XS.")
+                }
+                false
+            }
             LlamaEngine.STATUS_FILE_NOT_FOUND -> {
                 _chatState.update { it.copy(isModelLoading = false) }
-                _toastMessage.value = "Invalid GGUF file (bad 0x46554747 magic header or missing file)."
+                val detail = LlamaEngine.getLastLoadError()
+                    ?: "Corrupted, incomplete, or invalid GGUF file (bad header or missing file)."
+                _toastMessage.value = "Invalid or incomplete GGUF file."
+                _nativeDiagnosticError.value = buildString {
+                    appendLine("GGUF Integrity Check Failed")
+                    appendLine("Model: ${model.fileName}")
+                    appendLine()
+                    appendLine(detail)
+                }
                 false
             }
             LlamaEngine.STATUS_OUT_OF_MEMORY -> {
                 _chatState.update { it.copy(isModelLoading = false) }
-                _toastMessage.value = "Not enough RAM to initialize context. Try a smaller quant (Q4_K_M)."
+                _toastMessage.value = "Out of memory while loading context. Lower n_ctx to 1024 or use a smaller quant (Q4_K_M)."
                 false
             }
             else -> {
                 _chatState.update { it.copy(isModelLoading = false) }
-                val reason = LlamaEngine.getLastLoadError()?.let { ": $it" }.orEmpty()
-                _toastMessage.value = "Model load failed (code $status)$reason"
+                val reason = LlamaEngine.getLastLoadError() ?: "Native engine returned error code $status."
+                _toastMessage.value = "Model load failed (code $status) — showing native error log."
+                _nativeDiagnosticError.value = buildString {
+                    appendLine("Model Load Failed (code $status)")
+                    appendLine("Model: ${model.fileName}")
+                    appendLine("Engine: ${LlamaEngine.engineLabel} (pref: ${enginePref.label})")
+                    appendLine()
+                    appendLine(reason)
+                }
                 false
             }
         }
@@ -619,6 +1060,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun unloadModel() {
         LlamaEngine.unload()
         _liveNativeMetrics.value = LlamaEngine.getMetrics()
+        _activeGgufMetadata.value = null
+        _activeStopSequences.value = emptyList()
         viewModelScope.launch { prefs.setActiveModelId(null) }
         _chatState.update { it.copy(loadedModelId = null, statusBanner = null) }
     }
@@ -627,6 +1070,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.upsertModel(model.copy(systemPromptEncrypted = KeystoreManager.encrypt(prompt)))
             _toastMessage.value = "System prompt saved (encrypted)"
+        }
+    }
+
+    fun updateModelEnginePreference(model: InstalledModelEntity, preference: EnginePreference) {
+        viewModelScope.launch {
+            repository.updateModelEnginePreference(model.id, preference.key)
+            _toastMessage.value = if (_chatState.value.loadedModelId == model.id) {
+                "Engine set to ${preference.shortLabel} — reload model to apply"
+            } else {
+                "Engine set to ${preference.shortLabel} for ${model.displayName}"
+            }
         }
     }
 
@@ -684,14 +1138,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _chatState.value.isGenerating) return
         val imageUri = _chatState.value.attachedImageUri
+        val currentSessionId = _chatState.value.sessionId
 
         // Built-in instant offline command: `/about` or `/developer` (works even without a loaded model)
         if (isDeveloperInfoCommand(trimmed)) {
             viewModelScope.launch {
                 val sessionModelId = _chatState.value.loadedModelId ?: settings.value.activeModelId ?: "localvault"
-                repository.ensureSession("default_session", trimmed.take(42), sessionModelId)
-                repository.addMessage("default_session", "user", trimmed, imageUri = imageUri)
-                repository.addMessage("default_session", "assistant", DEVELOPER_INFO_MARKDOWN)
+                repository.ensureSession(currentSessionId, trimmed.take(42), sessionModelId)
+                repository.addMessage(currentSessionId, "user", trimmed, imageUri = imageUri)
+                repository.addMessage(currentSessionId, "assistant", DEVELOPER_INFO_MARKDOWN)
                 _chatState.update { it.copy(attachedImageUri = null) }
             }
             return
@@ -711,144 +1166,215 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            // If user selected a model across app restart, wait cleanly for full native initialization.
+            val activeModel = installedModels.value.firstOrNull { it.id == activeId }
             if (!LlamaEngine.isModelLoaded()) {
-                val selected = installedModels.value.firstOrNull { it.id == activeId }
-                if (selected == null) {
+                if (activeModel == null) {
                     _toastMessage.value = "Selected model file was removed. Pick another in Vault."
                     return@launch
                 }
-                val loaded = loadModelAwait(selected)
+                val loaded = loadModelAwait(activeModel)
                 if (!loaded) return@launch
             }
 
-            // Capture recent conversation history BEFORE inserting the current user message
             val recentHistory = chatMessages.value
-                .takeLast(6)
+                .takeLast(8)
                 .map { it.role to it.content }
 
-            repository.ensureSession("default_session", trimmed.take(42), activeId)
-            repository.addMessage("default_session", "user", trimmed, imageUri = imageUri)
+            repository.ensureSession(currentSessionId, trimmed.take(42), activeId)
+            repository.addMessage(currentSessionId, "user", trimmed, imageUri = imageUri)
             _chatState.update { it.copy(attachedImageUri = null) }
 
-            val cfg = settings.value.inferenceConfig
-            val systemPrompt = buildString {
-                if (cfg.systemPrompt.isNotBlank()) append(cfg.systemPrompt.trim())
-                if (cfg.thinkingMode) {
-                    if (isNotEmpty()) append("\n")
-                    append("Think step by step inside <think>...</think> tags before answering.")
+            startAssistantGeneration(
+                sessionId = currentSessionId,
+                prompt = trimmed,
+                recentHistory = recentHistory,
+                activeModel = activeModel,
+            )
+        }
+    }
+
+    fun regenerateLastResponse() {
+        if (_chatState.value.isGenerating) return
+        val sessionId = _chatState.value.sessionId
+        val snapshot = chatMessages.value
+        val lastUserIdx = snapshot.indexOfLast { it.role == "user" }
+        if (lastUserIdx == -1) {
+            _toastMessage.value = "No user message to regenerate"
+            return
+        }
+        val promptText = snapshot[lastUserIdx].content
+        val historyBefore = snapshot.take(lastUserIdx).takeLast(8).map { it.role to it.content }
+        val activeId = _chatState.value.loadedModelId ?: settings.value.activeModelId ?: return
+
+        viewModelScope.launch {
+            val activeModel = installedModels.value.firstOrNull { it.id == activeId }
+            if (!LlamaEngine.isModelLoaded()) {
+                if (activeModel == null) return@launch
+                if (!loadModelAwait(activeModel)) return@launch
+            }
+            // Delete assistant message(s) after the last user message
+            if (lastUserIdx + 1 < snapshot.size) {
+                repository.deleteMessagesFromId(sessionId, snapshot[lastUserIdx + 1].id)
+            }
+            startAssistantGeneration(
+                sessionId = sessionId,
+                prompt = promptText,
+                recentHistory = historyBefore,
+                activeModel = activeModel,
+            )
+        }
+    }
+
+    fun editAndResendMessage(msg: ChatMessage, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty() || _chatState.value.isGenerating) return
+        val sessionId = _chatState.value.sessionId
+        viewModelScope.launch {
+            repository.deleteMessagesFromId(sessionId, msg.id)
+            sendMessage(trimmed)
+        }
+    }
+
+    private fun startAssistantGeneration(
+        sessionId: String,
+        prompt: String,
+        recentHistory: List<Pair<String, String>>,
+        activeModel: InstalledModelEntity?,
+    ) {
+        if (LlamaEngine.isActiveModelEmbedding() || activeModel?.isEmbeddingModel == true) {
+            _toastMessage.value = "Embedding/Reranker model active — chat completion is disabled. Switch to a chat LLM."
+            return
+        }
+        val cfg = settings.value.inferenceConfig
+        // Per-model encrypted system prompt takes priority over global default (fixes earlier unused field)
+        val modelPrompt = activeModel?.systemPromptEncrypted
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { KeystoreManager.decrypt(it) }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+        val effectiveSystemPrompt = buildString {
+            val base = modelPrompt ?: cfg.systemPrompt
+            if (base.isNotBlank()) append(base.trim())
+            if (cfg.thinkingMode) {
+                if (isNotEmpty()) append("\n")
+                append("Think step by step inside <think>...</think> tags before answering.")
+            }
+        }
+
+        generationJob = viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            val rawBuffer = StringBuilder()
+            var tokenCount = 0
+            var errorFromNative: String? = null
+            val lock = Any()
+
+            _chatState.update {
+                it.copy(
+                    isGenerating = true,
+                    streamingText = "",
+                    liveTokensPerSec = 0.0,
+                    liveTokenCount = 0,
+                )
+            }
+
+            val coalescer = launch {
+                var lastEmittedCount = -1
+                while (true) {
+                    delay(40L)
+                    val count = synchronized(lock) { tokenCount }
+                    if (count == lastEmittedCount) continue
+                    lastEmittedCount = count
+                    val snapshot = synchronized(lock) { rawBuffer.toString() }
+                    val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.05)
+                    _chatState.update {
+                        it.copy(
+                            streamingText = snapshot,
+                            liveTokensPerSec = count / elapsedSec,
+                            liveTokenCount = count,
+                        )
+                    }
                 }
             }
 
-            generationJob = viewModelScope.launch {
-                val startMs = System.currentTimeMillis()
-                val rawBuffer = StringBuilder()
-                var tokenCount = 0
-                var errorFromNative: String? = null
-                val lock = Any()
-
-                _chatState.update {
-                    it.copy(
-                        isGenerating = true,
-                        streamingText = "",
-                        liveTokensPerSec = 0.0,
-                        liveTokenCount = 0,
-                    )
-                }
-
-                // Smooth 50ms UI coalescer: skips emitting when no new token arrived to eliminate Compose lag.
-                val coalescer = launch {
-                    var lastEmittedCount = -1
-                    while (true) {
-                        delay(50L)
-                        val count = synchronized(lock) { tokenCount }
-                        if (count == lastEmittedCount) continue
-                        lastEmittedCount = count
-                        val snapshot = synchronized(lock) { rawBuffer.toString() }
-                        val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.05)
-                        _chatState.update {
-                            it.copy(
-                                streamingText = snapshot,
-                                liveTokensPerSec = count / elapsedSec,
-                                liveTokenCount = count,
-                            )
-                        }
-                    }
-                }
-
-                try {
-                    withContext(Dispatchers.IO) {
-                        LlamaEngine.generateStream(
-                            prompt = trimmed,
-                            systemPrompt = systemPrompt,
-                            temperature = cfg.temperature,
-                            topP = cfg.topP,
-                            maxTokens = cfg.maxTokens,
-                            history = recentHistory,
-                            callback = object : LlamaStreamCallback {
-                                override fun onToken(token: String) {
-                                    if (token.isNotEmpty()) {
-                                        synchronized(lock) {
-                                            rawBuffer.append(token)
-                                            tokenCount++
-                                        }
+            try {
+                withContext(Dispatchers.IO) {
+                    LlamaEngine.generateStream(
+                        prompt = prompt,
+                        systemPrompt = effectiveSystemPrompt,
+                        temperature = cfg.temperature,
+                        topP = cfg.topP,
+                        maxTokens = cfg.maxTokens,
+                        history = recentHistory,
+                        repeatPenalty = cfg.repeatPenalty,
+                        topK = cfg.topK,
+                        minP = cfg.minP,
+                        chatTemplateOverride = cfg.chatTemplateOverride,
+                        callback = object : LlamaStreamCallback {
+                            override fun onToken(token: String) {
+                                if (token.isNotEmpty()) {
+                                    synchronized(lock) {
+                                        rawBuffer.append(token)
+                                        tokenCount++
                                     }
                                 }
+                            }
 
-                                override fun onComplete() {
-                                    // Handled below after JNI returns
-                                }
+                            override fun onComplete() {
+                                // Handled below after JNI returns
+                            }
 
-                                override fun onError(message: String) {
-                                    errorFromNative = message
-                                }
-                            },
+                            override fun onError(message: String) {
+                                errorFromNative = message
+                            }
+                        },
+                    )
+                }
+            } finally {
+                coalescer.cancel()
+                withContext(NonCancellable) {
+                    val nativeMetrics = LlamaEngine.getMetrics()
+                    _liveNativeMetrics.value = nativeMetrics
+                    val stops = LlamaEngine.getActiveStopSequences()
+                    val finalText = LlamaEngine.stripStopTokens(
+                        synchronized(lock) { rawBuffer.toString() },
+                        stops,
+                    ).trim()
+                    val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    val finalTps = if (nativeMetrics.decodeTokensPerSec > 0.0) {
+                        nativeMetrics.decodeTokensPerSec
+                    } else {
+                        tokenCount / (totalMs / 1000.0)
+                    }
+                    _chatState.update {
+                        it.copy(
+                            isGenerating = false,
+                            streamingText = "",
+                            liveTokensPerSec = finalTps,
+                            liveTokenCount = tokenCount,
+                            lastTtftMs = nativeMetrics.ttftMs,
                         )
                     }
-                } finally {
-                    coalescer.cancel()
-                    withContext(NonCancellable) {
-                        val nativeMetrics = LlamaEngine.getMetrics()
-                        _liveNativeMetrics.value = nativeMetrics
-                        val finalText = synchronized(lock) { rawBuffer.toString() }.trim()
-                        val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                        val finalTps = if (nativeMetrics.decodeTokensPerSec > 0.0) {
-                            nativeMetrics.decodeTokensPerSec
-                        } else {
-                            tokenCount / (totalMs / 1000.0)
-                        }
-                        _chatState.update {
-                            it.copy(
-                                isGenerating = false,
-                                streamingText = "",
-                                liveTokensPerSec = finalTps,
-                                liveTokenCount = tokenCount,
-                                lastTtftMs = nativeMetrics.ttftMs,
-                            )
-                        }
 
-                        if (finalText.isNotEmpty()) {
-                            repository.addMessage(
-                                "default_session",
-                                "assistant",
-                                finalText,
-                                tokensPerSec = finalTps,
-                                latencyMs = totalMs,
-                            )
-                        } else if (!errorFromNative.isNullOrBlank()) {
-                            LocalDiagnosticLogger.logEvent(
-                                context = context,
-                                tag = "INFER_ERROR",
-                                message = errorFromNative.orEmpty(),
-                                nCtx = nativeMetrics.activeCtx.takeIf { it > 0 },
-                                threads = nativeMetrics.activeThreads.takeIf { it > 0 },
-                                backend = nativeMetrics.activeBackend,
-                            )
-                            _toastMessage.value = errorFromNative
-                            _nativeDiagnosticError.value = errorFromNative
-                        } else {
-                            _toastMessage.value = "Model returned an empty response — try increasing Max Tokens or rephrasing."
-                        }
+                    if (finalText.isNotEmpty()) {
+                        repository.addMessage(
+                            sessionId,
+                            "assistant",
+                            finalText,
+                            tokensPerSec = finalTps,
+                            latencyMs = totalMs,
+                        )
+                    } else if (!errorFromNative.isNullOrBlank()) {
+                        LocalDiagnosticLogger.logEvent(
+                            context = context,
+                            tag = "INFER_ERROR",
+                            message = errorFromNative.orEmpty(),
+                            nCtx = nativeMetrics.activeCtx.takeIf { it > 0 },
+                            threads = nativeMetrics.activeThreads.takeIf { it > 0 },
+                            backend = nativeMetrics.activeBackend,
+                        )
+                        _toastMessage.value = errorFromNative
+                        _nativeDiagnosticError.value = errorFromNative
+                    } else {
+                        _toastMessage.value = "Model returned an empty response — try increasing Max Tokens or switching Chat Template."
                     }
                 }
             }
@@ -923,6 +1449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         LlamaEngine.unload()
         NativeEngineBridge.unloadAll()
         thermalMonitor.stop()
+        UiSoundEngine.release()
         runCatching { tts?.shutdown() }
     }
 
