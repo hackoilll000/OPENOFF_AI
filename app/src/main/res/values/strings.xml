@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">LocalVault</string>
+    <string name="platform_tagline">Offline AI Runner</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_studio">Studio</string>
+    <string name="tab_hub">Hub</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_settings">Monitor</string>
+    <string name="download_channel_name">Model Downloads</string>
+    <string name="download_channel_description">Resumable Hugging Face model downloads and SHA-256 verification</string>
+    <string name="cd_vault_toggle">Toggle strict offline vault lock</string>
+    <string name="cd_app_emblem">LocalVault emblem</string>
+    <string name="cd_attach_image">Attach image</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_stop_generation">Stop generation</string>
+    <string name="cd_speak_message">Read message aloud</string>
+    <string name="cd_copy_code">Copy code</string>
+    <string name="cd_copy_message">Copy response</string>
+    <string name="cd_copied">Copied</string>
+    <string name="cd_import_local">Import local model file</string>
+    <string name="cd_refresh_hw">Refresh hardware telemetry</string>
+    <string name="developer_name">Ayush Mondal</string>
+    <string name="developer_age">14 years old</string>
+    <string name="developer_youtube">TRB FireOps</string>
+    <string name="developer_date">December 19, 2026</string>
+    <string name="developer_credit_title">About LocalVault</string>
+    <string name="developer_credit_body">Built by Ayush Mondal, a 14-year-old independent developer and YouTuber (TRB FireOps). This photo was clicked and the app was made on December 19, 2026.</string>
+    <string name="cd_developer_photo">Photo of developer Ayush Mondal</string>
+</resources>

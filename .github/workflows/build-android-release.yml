@@ -1,0 +1,105 @@
+name: Build LocalVault Android Release
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository with recursive submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Ensure llama.cpp source is present
+        run: |
+          if [ ! -f "app/src/main/cpp/llama.cpp/CMakeLists.txt" ] && [ ! -f "native-core/third_party/llama.cpp/CMakeLists.txt" ]; then
+            echo "Cloning ggml-org/llama.cpp into app/src/main/cpp/llama.cpp..."
+            git clone --depth 1 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
+          fi
+          ls -la app/src/main/cpp/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android SDK, NDK r27, CMake & Ninja
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1"
+
+      - name: Cache Gradle packages
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify CMake & Ninja availability
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          cmake --version
+          ninja --version
+
+      - name: Run JVM & Robolectric unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK with native liblocalvault_core.so (arm64-v8a)
+        run: ./gradlew :app:assembleDebug -PenableNativeBuild=true --stacktrace
+
+      - name: Verify liblocalvault_core.so is bundled (hard-fail arm64-v8a, check others)
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK not found at $APK_PATH"
+            exit 1
+          fi
+          echo "Inspecting native libraries inside $APK_PATH..."
+          unzip -l "$APK_PATH" | grep "lib/" || true
+          if ! unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/liblocalvault_core.so"; then
+            echo "FATAL: lib/arm64-v8a/liblocalvault_core.so is MISSING from APK!"
+            exit 1
+          fi
+          if ! unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libc++_shared.so"; then
+            echo "FATAL: lib/arm64-v8a/libc++_shared.so is MISSING from APK!"
+            exit 1
+          fi
+          for ABI in armeabi-v7a x86_64; do
+            if unzip -l "$APK_PATH" | grep -q "lib/${ABI}/liblocalvault_core.so"; then
+              echo "VERIFIED: lib/${ABI}/liblocalvault_core.so present."
+            else
+              echo "WARNING: lib/${ABI}/liblocalvault_core.so missing (optional ABI fallback)."
+            fi
+          done
+          echo "VERIFIED: arm64-v8a liblocalvault_core.so and libc++_shared.so bundled (no libomp.so required)."
+
+      - name: Build Release APK (when signing secrets are configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            ./gradlew :app:assembleRelease -PenableNativeBuild=true --stacktrace
+            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/liblocalvault_core.so" || { echo "FATAL: missing lib/arm64-v8a/liblocalvault_core.so"; exit 1; }
+            unzip -l app/build/outputs/apk/release/app-release.apk | grep -q "lib/arm64-v8a/libc++_shared.so" || { echo "FATAL: missing lib/arm64-v8a/libc++_shared.so"; exit 1; }
+          else
+            echo "Skipping signed release build (KEYSTORE_BASE64 secret not set). Debug APK already built & verified."
+          fi
+
+      - name: Upload LocalVault APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: localvault-android-apks
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+          retention-days: 14

@@ -1,0 +1,6 @@
+{
+  "name": "LocalVault",
+  "description": "Privacy-first offline multi-modal mobile AI platform with hardware profiling, Hugging Face model hub, and local inference orchestration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
