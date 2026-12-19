@@ -57,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
@@ -967,7 +968,7 @@ fun SettingsMonitorScreen(
                             )
                         }
                         Text(
-                            text = "/about",
+                            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · /about",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.slateSecondary,
                         )

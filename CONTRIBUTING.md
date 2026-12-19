@@ -14,7 +14,7 @@ Thank you for helping build private, zero-telemetry, offline AI on Android!
 
 Because Android SoCs, drivers, and RAM pressure vary wildly, please include the following when opening an issue:
 
-- **App version / APK source:** (e.g. `v1.0.0` / commit SHA / custom native build?)
+- **App version / APK source:** (e.g. `v1.2.0` / commit SHA / custom native build?)
 - **Device model & Android version:** (e.g. `Redmi Note 12 · Android 14 · API 34`)
 - **RAM & Storage:** Total RAM, free RAM before load, and free internal storage
 - **SoC / ABI:** (e.g. `Snapdragon 778G / arm64-v8a` or `Dimensity 7020 / arm64-v8a`)

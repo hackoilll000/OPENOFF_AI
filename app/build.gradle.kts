@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -7,6 +9,18 @@ plugins {
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
+
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+  if (versionPropsFile.exists()) {
+    versionPropsFile.inputStream().use { load(it) }
+  }
+}
+val appVersionMajor = versionProps.getProperty("VERSION_MAJOR", "1").trim().toIntOrNull() ?: 1
+val appVersionMinor = versionProps.getProperty("VERSION_MINOR", "2").trim().toIntOrNull() ?: 2
+val appVersionPatch = versionProps.getProperty("VERSION_PATCH", "0").trim().toIntOrNull() ?: 0
+val appVersionCode = versionProps.getProperty("VERSION_CODE", "2").trim().toIntOrNull() ?: 2
+val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
 
 // Unified native C++20 llama.cpp build (libllama_latest.so with ggml + clip/mtmd, arm64-v8a)
 // is enabled automatically when a llama.cpp source tree and Android NDK/CMake are present
@@ -47,8 +61,8 @@ android {
     applicationId = "com.aistudio.localvault.qzrmxk"
     minSdk = 26
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -218,3 +232,54 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
+
+abstract class PublishApkTask : org.gradle.api.DefaultTask() {
+  @get:org.gradle.api.tasks.InputFile
+  abstract val sourceApk: org.gradle.api.file.RegularFileProperty
+
+  @get:org.gradle.api.tasks.OutputDirectory
+  abstract val releaseDir: org.gradle.api.file.DirectoryProperty
+
+  @get:org.gradle.api.tasks.Input
+  abstract val targetApkName: org.gradle.api.provider.Property<String>
+
+  @org.gradle.api.tasks.TaskAction
+  fun publish() {
+    val src = sourceApk.get().asFile
+    if (!src.exists()) return
+    val dir = releaseDir.get().asFile
+    dir.mkdirs()
+    val outName = targetApkName.get()
+    dir.listFiles { f -> f.isFile && f.extension.equals("apk", ignoreCase = true) }
+        ?.forEach { if (it.name != outName) it.delete() }
+    val dst = dir.resolve(outName)
+    src.copyTo(dst, overwrite = true)
+
+    val digest = MessageDigest.getInstance("SHA-256")
+    dst.inputStream().use { input ->
+      val buf = ByteArray(64 * 1024)
+      while (true) {
+        val n = input.read(buf)
+        if (n <= 0) break
+        digest.update(buf, 0, n)
+      }
+    }
+    val sha = digest.digest().joinToString("") { "%02x".format(it) }
+    dir.resolve("SHA256SUMS.txt").writeText("$sha  $outName\n")
+  }
+}
+
+val publishDebugApkToReleaseFolder = tasks.register<PublishApkTask>("publishDebugApkToReleaseFolder") {
+  group = "distribution"
+  description = "Copies the latest debug APK into /APK_Release/LocalVault-v<version>.apk and updates SHA256SUMS.txt."
+  sourceApk.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+  releaseDir.set(rootProject.layout.projectDirectory.dir("APK_Release"))
+  targetApkName.set("LocalVault-v${appVersionName}.apk")
+}
+
+tasks.configureEach {
+  if (name == "assembleDebug") {
+    finalizedBy(publishDebugApkToReleaseFolder)
+  }
+}
+

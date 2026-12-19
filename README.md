@@ -20,7 +20,7 @@
 [![C++ Native Core](https://img.shields.io/badge/Engine-C%2B%2B%20llama.cpp%20%2F%20JNI-F5F1E8?style=for-the-badge&logo=cplusplus&logoColor=F5F1E8&labelColor=141619)](native-core)
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-D4AF37?style=for-the-badge&labelColor=141619)](CONTRIBUTING.md)
 
-[Download APK](LocalVault-v1.0.0.apk) · [Architecture](#architecture-overview) · [Build Guide](#getting-started--build-instructions) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Download APK (v1.2.0)](APK_Release/LocalVault-v1.2.0.apk) · [Release Folder](APK_Release) · [Architecture](#architecture-overview) · [Build Guide](#getting-started--build-instructions) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -94,7 +94,7 @@ Designed around a signature **Gun Metallic Black & Creamy White** interface (`#1
 
 ## Pre-Built APK Checksum
 
-- **Artifact:** `LocalVault-v1.0.0.apk` (~48 MB, multi-ABI bundled `llama.cpp`)
+- **Artifact:** [`APK_Release/LocalVault-v1.2.0.apk`](APK_Release/LocalVault-v1.2.0.apk) (`versionCode: 2`, ~48 MB, multi-ABI bundled `llama.cpp`)
 - **Min Android:** Android 8.0 Oreo (API 26)
 - **Recommended RAM:** 4 GB+ for 0.5B–1.5B (`Q4_K_M`), 6 GB+ for 1.5B–3B (`Q4_K_M`), 8 GB+ for 4B–8B (`IQ3_M` / `Q4_K_M`)
 
@@ -102,12 +102,12 @@ Designed around a signature **Gun Metallic Black & Creamy White** interface (`#1
 <summary>Full APK SHA-256 Checksum</summary>
 
 ```text
-73d669392f274c3b8e3218c0bc48a88e4c328259fa8c20591541df913c9a894a
+d2000532e901fae27750828a650ef60706244be88a4575271c18dbfd66aef2f3
 ```
 
 Verify locally:
 ```bash
-sha256sum LocalVault-v1.0.0.apk
+sha256sum APK_Release/LocalVault-v1.2.0.apk
 ```
 </details>
 
@@ -172,7 +172,7 @@ If `native-core/third_party/llama.cpp` sources and the Android NDK/CMake are ins
   `100% offline, air-gapped Android AI runner powered by llama.cpp & Kotlin Compose. Run GGUF & uncensored models locally with zero telemetry.`
 - **Recommended Topics (14):**
   `offline-ai` · `local-llm` · `android` · `gguf` · `llama-cpp` · `privacy-first` · `huggingface` · `on-device-ai` · `jetpack-compose` · `kotlin` · `zero-telemetry` · `air-gapped` · `uncensored-ai` · `open-source-ai`
-- **Release Tag:** `v0.1.0-alpha` (attach `LocalVault-v1.0.0.apk`, list tested RAM tiers & SHA-256)
+- **Release Tag:** `v1.2.0` (attach `APK_Release/LocalVault-v1.2.0.apk`, list tested RAM tiers & SHA-256)
 - **Template Cleanup (for standalone GitHub pushes):** Remove `metadata.json` and `public/assets/aistudio/` when exporting out of the AI Studio template workspace.
 
 ---

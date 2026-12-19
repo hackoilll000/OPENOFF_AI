@@ -386,10 +386,10 @@ fun WhatsNewSheet(
                 color = colors.inkPrimary,
             )
             listOf(
-                "Gunmetal Cream Signature Theme" to "Locked matte gunmetal black & creamy white default + optional AMOLED & accent presets.",
-                "Anti-Lag Adaptive Graphics" to "Auto-tunes springs, shimmer, and sound pool for your device RAM and battery mode.",
-                "Zero-Jank Chat & Continuity" to "Off-main Markdown caching, auto-saved drafts, swipe-to-pin/delete with Undo, and Jump-to-bottom pill.",
-                "OS Native Polish" to "SplashScreen API, app shortcuts, zero-polling home widget, and text share target.",
+                "Direct In-App Model Downloads" to "Download recommended Hub & Studio models directly inside LocalVault with smart repo file matching.",
+                "Universal GGUF Smart Router" to "Pre-flight classification auto-pairs VLM mmproj projectors and safely routes LLMs, MoE, and Embedding models.",
+                "Multi-Tab Chat & Studio Split" to "Switch or delete independent AI chat tabs with +, plus separate Image & Video model advisors.",
+                "Gunmetal Cream & Anti-Lag Engine" to "Hardware-aware RAM guardrails, off-main Markdown caching, and AES-256-GCM local encryption.",
             ).forEach { (title, desc) ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),

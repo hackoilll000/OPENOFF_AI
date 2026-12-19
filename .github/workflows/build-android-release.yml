@@ -53,7 +53,7 @@ jobs:
       - name: Build Debug APK with Unified llama.cpp (ggml + clip/mtmd)
         run: ./gradlew :app:assembleDebug -PenableNativeBuild=true -PenableMultimodal=true -PnativeAbis=arm64-v8a --stacktrace
 
-      - name: Verify unified native llama.cpp library is bundled & copy release-named APK
+      - name: Verify unified native llama.cpp library is bundled & publish to APK_Release/
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
@@ -63,9 +63,17 @@ jobs:
           echo "Inspecting native libraries inside $APK_PATH..."
           unzip -l "$APK_PATH" | grep "lib/" || true
           unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/libllama_latest.so" || { echo "FATAL: missing libllama_latest.so"; exit 1; }
-          cp -f "$APK_PATH" LocalVault-v1.0.0.apk
-          ls -lh LocalVault-v1.0.0.apk
-          sha256sum LocalVault-v1.0.0.apk
+          APP_VER=$(grep -E '^VERSION_(MAJOR|MINOR|PATCH)=' version.properties | sort | awk -F= '{print $2}' | paste -sd. -)
+          # Fallback explicit ordered read from version.properties
+          MAJ=$(grep '^VERSION_MAJOR=' version.properties | cut -d= -f2 | tr -d '[:space:]')
+          MIN=$(grep '^VERSION_MINOR=' version.properties | cut -d= -f2 | tr -d '[:space:]')
+          PAT=$(grep '^VERSION_PATCH=' version.properties | cut -d= -f2 | tr -d '[:space:]')
+          APP_VER="${MAJ}.${MIN}.${PAT}"
+          mkdir -p APK_Release
+          OUT_APK="APK_Release/LocalVault-v${APP_VER}.apk"
+          cp -f "$APK_PATH" "$OUT_APK"
+          ls -lh "$OUT_APK"
+          sha256sum "$OUT_APK" | tee APK_Release/SHA256SUMS.txt
 
       - name: Build Release APK (when signing secrets are configured)
         env:
@@ -87,7 +95,8 @@ jobs:
           name: localvault-android-apks
           if-no-files-found: warn
           path: |
-            LocalVault-v1.0.0.apk
+            APK_Release/LocalVault-v*.apk
+            APK_Release/SHA256SUMS.txt
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
           retention-days: 14
