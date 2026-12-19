@@ -4,7 +4,7 @@ This folder always contains the latest compiled, optimized Android APK for **OPE
 
 ## Latest Build
 - **Version:** `v1.2.0` (`versionCode: 2`)
-- **APK File:** [`LocalVault-v1.2.0.apk`](./LocalVault-v1.2.0.apk)
+- **APK File:** [`LocalVault-v1.2.0.apk`](./LocalVault-v1.2.0.apk) (~24 MB, R8-optimized & resource-shrunk)
 - **Checksums:** [`SHA256SUMS.txt`](./SHA256SUMS.txt)
 - **Min Android:** Android 8.0 Oreo (API 26)
 - **Included ABIs:** `arm64-v8a` (64-bit ARM with `dotprod` / `i8mm` / `fp16`), `armeabi-v7a`, `x86_64`

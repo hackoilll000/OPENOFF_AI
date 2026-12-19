@@ -133,6 +133,14 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    create("dist") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debugConfig")
+      isMinifyEnabled = true
+      isShrinkResources = true
+      matchingFallbacks += listOf("release", "debug")
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
   }
 
   compileOptions {
@@ -277,9 +285,17 @@ val publishDebugApkToReleaseFolder = tasks.register<PublishApkTask>("publishDebu
   targetApkName.set("LocalVault-v${appVersionName}.apk")
 }
 
+val publishDistApkToReleaseFolder = tasks.register<PublishApkTask>("publishDistApkToReleaseFolder") {
+  group = "distribution"
+  description = "Copies the R8-optimized dist APK into /APK_Release/LocalVault-v<version>.apk and updates SHA256SUMS.txt."
+  sourceApk.set(layout.buildDirectory.file("outputs/apk/dist/app-dist.apk"))
+  releaseDir.set(rootProject.layout.projectDirectory.dir("APK_Release"))
+  targetApkName.set("LocalVault-v${appVersionName}.apk")
+}
+
 tasks.configureEach {
-  if (name == "assembleDebug") {
-    finalizedBy(publishDebugApkToReleaseFolder)
+  if (name == "assembleDist") {
+    finalizedBy(publishDistApkToReleaseFolder)
   }
 }
 

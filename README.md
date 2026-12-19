@@ -94,7 +94,7 @@ Designed around a signature **Gun Metallic Black & Creamy White** interface (`#1
 
 ## Pre-Built APK Checksum
 
-- **Artifact:** [`APK_Release/LocalVault-v1.2.0.apk`](APK_Release/LocalVault-v1.2.0.apk) (`versionCode: 2`, ~48 MB, multi-ABI bundled `llama.cpp`)
+- **Artifact:** [`APK_Release/LocalVault-v1.2.0.apk`](APK_Release/LocalVault-v1.2.0.apk) (`versionCode: 2`, ~24 MB, R8-optimized & resource-shrunk, multi-ABI bundled `llama.cpp`)
 - **Min Android:** Android 8.0 Oreo (API 26)
 - **Recommended RAM:** 4 GB+ for 0.5B–1.5B (`Q4_K_M`), 6 GB+ for 1.5B–3B (`Q4_K_M`), 8 GB+ for 4B–8B (`IQ3_M` / `Q4_K_M`)
 
@@ -102,7 +102,7 @@ Designed around a signature **Gun Metallic Black & Creamy White** interface (`#1
 <summary>Full APK SHA-256 Checksum</summary>
 
 ```text
-d2000532e901fae27750828a650ef60706244be88a4575271c18dbfd66aef2f3
+31498e3436b5da6eec8aee8e86e5ec7964697388b0554e23e5326904371d8b11
 ```
 
 Verify locally:

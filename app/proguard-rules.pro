@@ -15,6 +15,7 @@
 -keep class com.example.core.nativebridge.** { *; }
 -keep interface com.example.core.nativebridge.** { *; }
 -keep class org.nehuatl.llamacpp.** { *; }
+-keep class com.rnllama.** { *; }
 
 # Keep exact JNI callback method signatures invoked from C++ threads
 -keep class * implements com.example.core.nativebridge.LlamaStreamCallback {
