@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import com.example.core.audio.TextToPhonemeConverter
 import com.example.data.local.InstalledModelEntity
 import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.HardwareProfile
@@ -80,6 +81,10 @@ class TtsEngineManager(
         val lengthScale: Float = 1.0f,
         val noiseW: Float = 0.8f,
         val phonemeIdMap: Map<Char, Long> = emptyMap(),
+        val multiPhonemeIdMap: Map<String, Long> = emptyMap(),
+        val isKokoro: Boolean = false,
+        val styleVector: FloatArray? = null,
+        val expectsEspeak: Boolean = false,
     )
 
     data class SpeakResult(
@@ -194,8 +199,9 @@ class TtsEngineManager(
             return@withContext Result.failure(IllegalStateException(err))
         }
         return@withContext try {
-            synchronized(sessionLock) {
+            val resolvedCfg = synchronized(sessionLock) {
                 ortSession?.runCatching { close() }
+                ortSession = null
                 val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
                 val sess = createOptimizedTtsSession(env, file.absolutePath)
                 val inputs = sess.inputNames
@@ -205,12 +211,16 @@ class TtsEngineManager(
                     runCatching { sess.close() }
                     error("ONNX graph missing required TTS tensors. Expected Piper ('input', 'input_lengths') or Kokoro ('input_ids', 'style', 'speed'); found: ${inputs.joinToString()}.")
                 }
+                val finalCfg = if (isKokoro && !cfg.isKokoro) {
+                    cfg.copy(isKokoro = true, sampleRate = if (cfg.sampleRate == 22050) 24000 else cfg.sampleRate)
+                } else cfg
                 ortSession = sess
                 loadedModelPath = file.absolutePath
-                activePiperConfig = cfg
+                activePiperConfig = finalCfg
+                finalCfg
             }
             val estBytes = MultiModelCoordinator.estimateSecondaryRamBytes(assigned)
-            val msg = "Offline ONNX TTS warm: ${assigned.displayName} (${cfg.sampleRate} Hz)"
+            val msg = "Offline ONNX TTS warm: ${assigned.displayName} (${resolvedCfg.sampleRate} Hz)"
             _state.value = _state.value.copy(
                 residency = EngineResidencyState.ACTIVE_IN_RAM,
                 estimatedRamBytes = estBytes,
@@ -312,18 +322,28 @@ class TtsEngineManager(
             synchronized(sessionLock) {
                 if (ortSession == null || loadedModelPath != modelFile.absolutePath) {
                     ortSession?.runCatching { close() }
+                    ortSession = null
+                    loadedModelPath = null
+                    activePiperConfig = null
                     val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
-                    ortSession = createOptimizedTtsSession(env, modelFile.absolutePath)
+                    val sess = createOptimizedTtsSession(env, modelFile.absolutePath)
+                    val parsedCfg = loadPiperConfig(modelFile)
+                    ortSession = sess
                     loadedModelPath = modelFile.absolutePath
-                    activePiperConfig = loadPiperConfig(modelFile)
+                    activePiperConfig = parsedCfg
                 }
             }
 
-            val session = ortSession!!
-            val env = ortEnv!!
-            val cfg = activePiperConfig
-            if (cfg == null || cfg.phonemeIdMap.isEmpty()) {
-                val err = "Offline TTS failed: missing or empty '${modelFile.name}.json' phoneme_id_map companion config."
+            val session = ortSession
+            val env = ortEnv
+            if (session == null || env == null) {
+                val err = "ONNX Runtime TTS session was not initialized."
+                _state.value = _state.value.copy(residency = EngineResidencyState.ERROR, statusDetail = err)
+                return SpeakResult(false, false, err, success = false)
+            }
+            val rawCfg = activePiperConfig
+            if (rawCfg == null || rawCfg.phonemeIdMap.isEmpty()) {
+                val err = "Offline TTS failed: missing or empty '${modelFile.name}.json' (or config.json vocab) companion config."
                 _state.value = _state.value.copy(
                     residency = EngineResidencyState.ERROR,
                     statusDetail = err,
@@ -343,19 +363,29 @@ class TtsEngineManager(
                 return SpeakResult(false, false, err, success = false)
             }
 
+            val cfg = if (isKokoro && !rawCfg.isKokoro) {
+                rawCfg.copy(isKokoro = true, sampleRate = if (rawCfg.sampleRate == 22050) 24000 else rawCfg.sampleRate)
+            } else rawCfg
+
             _state.value = _state.value.copy(
                 residency = EngineResidencyState.ACTIVE_IN_RAM,
                 estimatedRamBytes = estBytes,
                 statusDetail = "Active TTS: ${assigned.displayName} (Offline ONNX · ${cfg.sampleRate} Hz)",
             )
 
-            val pcm = synthesizeTtsPcm(env, session, cfg, cleanText)
-                ?: return SpeakResult(
+            val pcm = synthesizeTtsPcm(env, session, cfg, cleanText).getOrElse { err ->
+                val detail = err.message ?: err.javaClass.simpleName
+                _state.value = _state.value.copy(
+                    residency = EngineResidencyState.ERROR,
+                    statusDetail = "ONNX TTS synthesis error: $detail",
+                )
+                return SpeakResult(
                     spokeWithDedicatedOnnx = false,
                     usedSystemFallback = false,
-                    message = "Offline TTS synthesis returned empty waveform for ${assigned.displayName}.",
+                    message = "Offline TTS synthesis failed for ${assigned.displayName}: $detail",
                     success = false,
                 )
+            }
 
             if (pcm.isEmpty()) {
                 return SpeakResult(false, false, "Offline TTS generated zero PCM samples.", success = false)
@@ -424,22 +454,61 @@ class TtsEngineManager(
         session: OrtSession,
         cfg: PiperVoiceConfig,
         text: String,
-    ): ShortArray? = runCatching {
+    ): Result<ShortArray> = runCatching {
         val prevPriority = runCatching {
             val tid = android.os.Process.myTid()
             val cur = android.os.Process.getThreadPriority(tid)
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             cur
         }.getOrNull()
-        val ids = encodeApproxPiperPhonemeIds(text, cfg.phonemeIdMap)
-        if (ids.isEmpty()) {
-            if (prevPriority != null) runCatching { android.os.Process.setThreadPriority(prevPriority) }
-            return@runCatching null
-        }
 
         val inputNames = session.inputNames
-        val isKokoro = "input_ids" in inputNames && "style" in inputNames && "speed" in inputNames
+        val isKokoro = cfg.isKokoro || ("input_ids" in inputNames && "style" in inputNames && "speed" in inputNames)
+        val chunks = TextToPhonemeConverter.splitIntoSentenceChunks(text, maxChars = 160)
+        if (chunks.isEmpty()) {
+            if (prevPriority != null) runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            error("Nothing speakable left after text normalization.")
+        }
 
+        val combinedPcm = ArrayList<Short>()
+        val pauseSamples = ((cfg.sampleRate * 160) / 1000).coerceAtLeast(1024)
+        val silenceGap = ShortArray(pauseSamples)
+        var producedAnyChunk = false
+
+        try {
+            for ((idx, chunkText) in chunks.withIndex()) {
+                val ids = encodeApproxPiperPhonemeIds(chunkText, cfg.phonemeIdMap, isKokoro = isKokoro, multiMap = cfg.multiPhonemeIdMap)
+                if (ids.size <= 2) continue
+
+                val chunkPcm = runSingleTtsChunk(env, session, cfg, ids, isKokoro)
+                if (chunkPcm.isNotEmpty()) {
+                    TextToPhonemeConverter.applyFadeEnvelope(chunkPcm, cfg.sampleRate, fadeMs = 18)
+                    for (s in chunkPcm) combinedPcm.add(s)
+                    if (idx < chunks.lastIndex) {
+                        for (s in silenceGap) combinedPcm.add(s)
+                    }
+                    producedAnyChunk = true
+                }
+            }
+            if (!producedAnyChunk || combinedPcm.isEmpty()) {
+                error("No mappable phoneme/vocab tokens found for the input text.")
+            }
+            combinedPcm.toShortArray()
+        } finally {
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
+        }
+    }
+
+    private fun runSingleTtsChunk(
+        env: OrtEnvironment,
+        session: OrtSession,
+        cfg: PiperVoiceConfig,
+        ids: LongArray,
+        isKokoro: Boolean,
+    ): ShortArray {
+        val inputNames = session.inputNames
         val feeds = mutableMapOf<String, OnnxTensor>()
         val tensorsToClose = ArrayList<OnnxTensor>()
 
@@ -450,20 +519,21 @@ class TtsEngineManager(
                 tensorsToClose.add(inputTensor)
                 feeds["input_ids"] = inputTensor
 
+                val styleData = cfg.styleVector ?: error(
+                    "Kokoro voice style vector (voices.bin or voice.json [256 floats]) is missing next to the .onnx model.",
+                )
                 val styleShape = longArrayOf(1L, 256L)
-                val styleData = FloatArray(256) { 0.15f }
                 val styleTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(styleData), styleShape)
                 tensorsToClose.add(styleTensor)
                 feeds["style"] = styleTensor
 
-                val speedShape = longArrayOf(1L)
-                val speedTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(cfg.lengthScale)), speedShape)
+                val kokoroSpeed = (1.0f / cfg.lengthScale.coerceIn(0.5f, 2.0f)).coerceIn(0.5f, 2.0f)
+                val speedTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(kokoroSpeed)), longArrayOf(1L))
                 tensorsToClose.add(speedTensor)
                 feeds["speed"] = speedTensor
             } else {
                 val inputShape = longArrayOf(1L, ids.size.toLong())
                 val lenShape = longArrayOf(1L)
-                val scaleShape = longArrayOf(3L)
 
                 val inputTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), inputShape)
                 tensorsToClose.add(inputTensor)
@@ -473,13 +543,13 @@ class TtsEngineManager(
                 tensorsToClose.add(lenTensor)
                 feeds["input_lengths"] = lenTensor
 
-                val scalesTensor = OnnxTensor.createTensor(
-                    env,
-                    FloatBuffer.wrap(floatArrayOf(cfg.noiseScale, cfg.lengthScale, cfg.noiseW)),
-                    scaleShape,
-                )
-                tensorsToClose.add(scalesTensor)
                 if ("scales" in inputNames) {
+                    val scalesTensor = OnnxTensor.createTensor(
+                        env,
+                        FloatBuffer.wrap(floatArrayOf(cfg.noiseScale, cfg.lengthScale, cfg.noiseW)),
+                        longArrayOf(3L),
+                    )
+                    tensorsToClose.add(scalesTensor)
                     feeds["scales"] = scalesTensor
                 }
 
@@ -490,15 +560,26 @@ class TtsEngineManager(
                 }
             }
 
-            session.run(feeds).use { result ->
+            return session.run(feeds).use { result ->
                 val rawVal = result[0].value
-                val floats = flattenFloatAudio(rawVal) ?: return@runCatching null
-                var maxAmp = 0.01f
+                val floats = flattenFloatAudio(rawVal)
+                    ?: error("ONNX TTS returned a null or non-numeric waveform tensor.")
+                var maxAmp = 0f
                 for (f in floats) {
-                    val abs = kotlin.math.abs(f)
-                    if (abs > maxAmp && !f.isNaN() && !f.isInfinite()) maxAmp = abs
+                    if (!f.isNaN() && !f.isInfinite()) {
+                        val absVal = kotlin.math.abs(f)
+                        if (absVal > maxAmp) maxAmp = absVal
+                    }
                 }
-                val normFactor = if (maxAmp > 1.0f) 1.0f / maxAmp else 1.0f
+                if (maxAmp < 1e-4f) {
+                    error("ONNX TTS returned a silent waveform (peak amplitude=$maxAmp). Verify companion config/voice style vector.")
+                }
+                // Attenuate clipping (>1.0) and gently boost quiet waveforms so speech is audible.
+                val normFactor = when {
+                    maxAmp > 1.0f -> 0.95f / maxAmp
+                    maxAmp < 0.35f -> (0.85f / maxAmp).coerceAtMost(8.0f)
+                    else -> 1.0f
+                }
 
                 ShortArray(floats.size) { i ->
                     val f = floats[i]
@@ -508,11 +589,8 @@ class TtsEngineManager(
             }
         } finally {
             tensorsToClose.forEach { runCatching { it.close() } }
-            if (prevPriority != null) {
-                runCatching { android.os.Process.setThreadPriority(prevPriority) }
-            }
         }
-    }.getOrNull()
+    }
 
     private fun flattenFloatAudio(value: Any?): FloatArray? {
         val out = ArrayList<Float>()
@@ -536,6 +614,8 @@ class TtsEngineManager(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4096)
+        // Larger buffer prevents crackling/underruns on low-end devices during GC or CPU spikes
+        val bufferBytes = maxOf(minBuf * 3, 16384)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -550,18 +630,29 @@ class TtsEngineManager(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuf)
+            .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         try {
             track.play()
             var offset = 0
-            val chunkSize = 2048
+            val chunkSize = 4096
             while (offset < samples.size) {
                 val count = minOf(chunkSize, samples.size - offset)
                 val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) break
                 offset += written
+            }
+            // Write brief trailing silence & wait for playback head so final syllable is never clipped
+            val tailSilence = ShortArray((sampleRate * 80) / 1000)
+            runCatching { track.write(tailSilence, 0, tailSilence.size, AudioTrack.WRITE_BLOCKING) }
+            val totalFrames = (samples.size + tailSilence.size).toLong()
+            val maxWaitMs = ((totalFrames * 1000L) / sampleRate.coerceAtLeast(8000)).coerceIn(100L, 1200L)
+            val deadline = System.currentTimeMillis() + maxWaitMs
+            while (System.currentTimeMillis() < deadline) {
+                val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalFrames)
+                if (head >= totalFrames - 256L) break
+                runCatching { Thread.sleep(20L) }
             }
         } finally {
             runCatching { track.stop() }
@@ -578,70 +669,145 @@ class TtsEngineManager(
         return configJson.takeIf { it.exists() && it.isFile }
     }
 
-    private fun loadPiperConfig(onnxFile: File): PiperVoiceConfig {
+    private fun loadStyleVector(onnxFile: File): FloatArray? {
+        val dir = onnxFile.parentFile ?: return null
+        val binFile = listOf(
+            File(dir, "voices.bin"),
+            File(dir, "${onnxFile.nameWithoutExtension}.voice.bin"),
+        ).firstOrNull { it.exists() && it.isFile && it.length() >= 256L * 4L }
+        if (binFile != null) {
+            return runCatching {
+                val bytes = java.io.FileInputStream(binFile).use { fis ->
+                    val arr = ByteArray(256 * 4)
+                    var read = 0
+                    while (read < arr.size) {
+                        val n = fis.read(arr, read, arr.size - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    if (read == arr.size) arr else null
+                } ?: return@runCatching null
+                val fb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                val vec = FloatArray(256) { fb.get(it) }
+                if (vec.any { !it.isFinite() }) null else vec
+            }.getOrNull()
+        }
+        val jsonVoice = listOf(
+            File(dir, "voice.json"),
+            File(dir, "${onnxFile.nameWithoutExtension}.voice.json"),
+        ).firstOrNull { it.exists() && it.isFile }
+        if (jsonVoice != null) {
+            return runCatching {
+                val arr = org.json.JSONArray(jsonVoice.readText().trim())
+                if (arr.length() >= 256) {
+                    val vec = FloatArray(256) { arr.optDouble(it, 0.0).toFloat() }
+                    if (vec.any { !it.isFinite() }) null else vec
+                } else null
+            }.getOrNull()
+        }
+        return null
+    }
+
+    internal fun loadPiperConfig(onnxFile: File): PiperVoiceConfig? {
         val jsonFile = findSidecarJson(onnxFile)
-        val defaultMap = buildMap {
-            put('^', 1L)
-            put('$', 2L)
-            put('_', 0L)
-            put(' ', 3L)
-            for (i in 'a'..'z') {
-                put(i, (i - 'a' + 4).toLong())
-            }
-        }
-        if (jsonFile == null || !jsonFile.exists()) {
-            return PiperVoiceConfig(sampleRate = 22050, phonemeIdMap = defaultMap)
-        }
-        return runCatching {
-            val root = JSONObject(jsonFile.readText())
-            val audio = root.optJSONObject("audio")
-            val infer = root.optJSONObject("inference")
-            val mapObj = root.optJSONObject("phoneme_id_map")
-            val map = buildMap<Char, Long> {
+        if (jsonFile != null) {
+            val parsed = runCatching {
+                val root = JSONObject(jsonFile.readText())
+                val audio = root.optJSONObject("audio")
+                val infer = root.optJSONObject("inference")
+                val mapObj = root.optJSONObject("phoneme_id_map")
+                val vocabObj = root.optJSONObject("vocab")
+                val phonemeType = root.optString("phoneme_type", "")
+                val isKokoro = vocabObj != null || root.optString("model_type").contains("kokoro", ignoreCase = true) ||
+                    onnxFile.name.contains("kokoro", ignoreCase = true)
+                val map = LinkedHashMap<Char, Long>()
+                val multiMap = LinkedHashMap<String, Long>()
                 if (mapObj != null) {
                     val keys = mapObj.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        if (k.length == 1) {
-                            val arr = mapObj.optJSONArray(k)
-                            if (arr != null && arr.length() > 0) {
-                                put(k[0], arr.optLong(0, 0L))
-                            }
+                        val arr = mapObj.optJSONArray(k)
+                        if (arr != null && arr.length() > 0) {
+                            val id = arr.optLong(0, 0L)
+                            multiMap[k] = id
+                            if (k.length == 1) map[k[0]] = id
                         }
                     }
                 }
-                if (isEmpty()) {
-                    putAll(defaultMap)
+                if (map.isEmpty() && vocabObj != null) {
+                    val keys = vocabObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val id = vocabObj.optLong(k, 0L)
+                        multiMap[k] = id
+                        if (k.length == 1) map[k[0]] = id
+                    }
+                }
+                if (map.isEmpty() && multiMap.isEmpty()) return@runCatching null
+                val defaultRate = if (isKokoro) 24000 else 22050
+                val rate = audio?.optInt("sample_rate", defaultRate)
+                    ?: root.optInt("sample_rate", defaultRate)
+                PiperVoiceConfig(
+                    sampleRate = rate.coerceIn(8000, 48000),
+                    noiseScale = infer?.optDouble("noise_scale", 0.667)?.toFloat() ?: 0.667f,
+                    lengthScale = infer?.optDouble("length_scale", 1.0)?.toFloat() ?: 1.0f,
+                    noiseW = infer?.optDouble("noise_w", 0.8)?.toFloat() ?: 0.8f,
+                    phonemeIdMap = map,
+                    multiPhonemeIdMap = multiMap,
+                    isKokoro = isKokoro,
+                    styleVector = if (isKokoro) loadStyleVector(onnxFile) else null,
+                    expectsEspeak = phonemeType.equals("espeak", ignoreCase = true),
+                )
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+
+        // Fallback: parse sibling tokens.txt (e.g. Sherpa-ONNX VITS / Kokoro packs)
+        val dir = onnxFile.parentFile ?: return null
+        val tokensFile = listOf(
+            File(dir, "tokens.txt"),
+            File(dir, "${onnxFile.nameWithoutExtension}.tokens.txt"),
+        ).firstOrNull { it.exists() && it.isFile } ?: return null
+        return runCatching {
+            val map = LinkedHashMap<Char, Long>()
+            val multiMap = LinkedHashMap<String, Long>()
+            tokensFile.forEachLine { raw ->
+                val line = raw.trim()
+                if (line.isNotEmpty()) {
+                    val parts = line.split(Regex("\\s+"))
+                    if (parts.size >= 2) {
+                        val tok = parts[0]
+                        val id = parts[1].toLongOrNull()
+                        if (id != null) {
+                            multiMap[tok] = id
+                            if (tok.length == 1) map[tok[0]] = id
+                        }
+                    }
                 }
             }
+            if (map.isEmpty() && multiMap.isEmpty()) return@runCatching null
+            val isKokoro = onnxFile.name.contains("kokoro", ignoreCase = true)
             PiperVoiceConfig(
-                sampleRate = audio?.optInt("sample_rate", 22050) ?: 22050,
-                noiseScale = infer?.optDouble("noise_scale", 0.667)?.toFloat() ?: 0.667f,
-                lengthScale = infer?.optDouble("length_scale", 1.0)?.toFloat() ?: 1.0f,
-                noiseW = infer?.optDouble("noise_w", 0.8)?.toFloat() ?: 0.8f,
+                sampleRate = if (isKokoro) 24000 else 22050,
                 phonemeIdMap = map,
+                multiPhonemeIdMap = multiMap,
+                isKokoro = isKokoro,
+                styleVector = if (isKokoro) loadStyleVector(onnxFile) else null,
             )
-        }.getOrElse {
-            PiperVoiceConfig(sampleRate = 22050, phonemeIdMap = defaultMap)
-        }
+        }.getOrNull()
     }
 
-    private fun encodeApproxPiperPhonemeIds(text: String, map: Map<Char, Long>): LongArray {
-        val bos = map['^'] ?: 1L
-        val eos = map['$'] ?: 2L
-        val pad = map['_'] ?: 0L
-        val space = map[' '] ?: 3L
-        val out = ArrayList<Long>(text.length * 2 + 4)
-        out.add(bos)
-        out.add(pad)
-        for (ch in text.lowercase(Locale.US)) {
-            val id = map[ch] ?: if (ch.isWhitespace()) space else map['a'] ?: 4L
-            out.add(id)
-            out.add(pad)
-        }
-        out.add(eos)
-        return out.toLongArray()
-    }
+    internal fun encodeApproxPiperPhonemeIds(
+        text: String,
+        map: Map<Char, Long>,
+        isKokoro: Boolean = false,
+        multiMap: Map<String, Long> = emptyMap(),
+    ): LongArray = TextToPhonemeConverter.encodeToModelIds(
+        text = text,
+        charMap = map,
+        multiMap = multiMap,
+        isKokoro = isKokoro,
+    )
 
     private fun speakViaSystemTts(cleanText: String) {
         ensureSystemTtsInitialized()

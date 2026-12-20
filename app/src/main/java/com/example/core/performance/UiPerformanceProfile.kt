@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
@@ -17,9 +18,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class UiPerformanceTier(val label: String, val summary: String) {
-    TIER_LOW("Lite (Anti-Lag)", "Flat surfaces · 120ms fades · sound pool skipped"),
+    TIER_ULTRA_LITE("Optimize (Zero-FX)", "0ms tabs · no animations · no sound · no vibration"),
+    TIER_LOW("Fast (Anti-Lag)", "Flat surfaces · 90ms fades · sound pool skipped"),
     TIER_BALANCED("Balanced", "Crisp springs · subtle translucent surfaces · smart haptics"),
-    TIER_HIGH("Flagship Smooth", "Frosted glass bars · 90/120Hz springs · live HUD"),
+    TIER_HIGH("Smooth", "Frosted glass bars · 90/120Hz springs · live HUD"),
 }
 
 @Immutable
@@ -31,29 +33,33 @@ data class PerformanceSnapshot(
     val reduceMotionOn: Boolean = false,
     val graphicsMode: GraphicsMode = GraphicsMode.AUTO,
 ) {
+    val isUltraLite: Boolean get() = tier == UiPerformanceTier.TIER_ULTRA_LITE
     val allowBlur: Boolean get() = tier == UiPerformanceTier.TIER_HIGH && sdkInt >= Build.VERSION_CODES.S
-    val allowSprings: Boolean get() = tier != UiPerformanceTier.TIER_LOW && !reduceMotionOn
-    val allowTranslucentBars: Boolean get() = tier != UiPerformanceTier.TIER_LOW
-    val allowShimmer: Boolean get() = tier != UiPerformanceTier.TIER_LOW && !reduceMotionOn
-    val allowSoundPreload: Boolean get() = tier != UiPerformanceTier.TIER_LOW
+    val allowSprings: Boolean get() = tier != UiPerformanceTier.TIER_LOW && tier != UiPerformanceTier.TIER_ULTRA_LITE && !reduceMotionOn
+    val allowTranslucentBars: Boolean get() = tier != UiPerformanceTier.TIER_LOW && tier != UiPerformanceTier.TIER_ULTRA_LITE
+    val allowShimmer: Boolean get() = tier != UiPerformanceTier.TIER_LOW && tier != UiPerformanceTier.TIER_ULTRA_LITE && !reduceMotionOn
+    val allowSoundPreload: Boolean get() = tier != UiPerformanceTier.TIER_LOW && tier != UiPerformanceTier.TIER_ULTRA_LITE
+    val allowHaptics: Boolean get() = tier != UiPerformanceTier.TIER_ULTRA_LITE
     val allowLiveHud: Boolean get() = tier == UiPerformanceTier.TIER_HIGH
+    val allowAnimations: Boolean get() = tier != UiPerformanceTier.TIER_ULTRA_LITE && !reduceMotionOn
     val transitionMs: Int
         get() = when (tier) {
-            UiPerformanceTier.TIER_LOW -> 120
-            UiPerformanceTier.TIER_BALANCED -> 210
-            UiPerformanceTier.TIER_HIGH -> 230
+            UiPerformanceTier.TIER_ULTRA_LITE -> 0
+            UiPerformanceTier.TIER_LOW -> 90
+            UiPerformanceTier.TIER_BALANCED -> 170
+            UiPerformanceTier.TIER_HIGH -> 200
         }
 
-    fun <T> motionSpec(): AnimationSpec<T> = if (allowSprings) {
-        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-    } else {
-        tween(durationMillis = transitionMs)
+    fun <T> motionSpec(): AnimationSpec<T> = when {
+        !allowAnimations -> snap()
+        allowSprings -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        else -> tween(durationMillis = transitionMs)
     }
 
-    fun floatPressSpec(): AnimationSpec<Float> = if (allowSprings) {
-        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-    } else {
-        tween(durationMillis = 120)
+    fun floatPressSpec(): AnimationSpec<Float> = when {
+        !allowAnimations -> snap()
+        allowSprings -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        else -> tween(durationMillis = 90)
     }
 }
 
@@ -119,6 +125,7 @@ object UiPerformanceProfile {
         val gib = 1024.0 * 1024.0 * 1024.0
         val totalGb = totalRamBytes / gib
         val resolvedTier = when (graphicsMode) {
+            GraphicsMode.OPTIMIZE -> UiPerformanceTier.TIER_ULTRA_LITE
             GraphicsMode.BATTERY_LITE -> UiPerformanceTier.TIER_LOW
             GraphicsMode.SMOOTH -> if (totalGb >= 5.5 && sdkInt >= Build.VERSION_CODES.S) {
                 UiPerformanceTier.TIER_HIGH

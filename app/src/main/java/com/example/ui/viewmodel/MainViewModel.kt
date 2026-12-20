@@ -79,6 +79,7 @@ import com.example.domain.model.WatchdogQuarantine
 import com.example.ui.components.DEVELOPER_INFO_MARKDOWN
 import com.example.ui.components.isDeveloperInfoCommand
 import com.example.ui.components.stripMarkdownToPlainText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -128,6 +129,33 @@ data class ChatUiState(
     val lastTtftMs: Double = 0.0,
 )
 
+data class StudioUiState(
+    val isGenerating: Boolean = false,
+    val isVideo: Boolean = false,
+    val currentStep: Int = 0,
+    val totalSteps: Int = 0,
+    val statusMessage: String = "",
+    val lastError: String? = null,
+    val activeModelName: String? = null,
+)
+
+internal fun parseStudioDimensions(aspectRatio: String): Pair<Int, Int> {
+    val clean = aspectRatio.trim().lowercase(Locale.US)
+    val match = Regex("""(\d{3,4})\s*[x×]\s*(\d{3,4})""").find(clean)
+    if (match != null) {
+        val w = match.groupValues[1].toIntOrNull()?.coerceIn(256, 768) ?: 384
+        val h = match.groupValues[2].toIntOrNull()?.coerceIn(256, 768) ?: 384
+        return w to h
+    }
+    return when {
+        "16:9" in clean -> 512 to 288
+        "9:16" in clean -> 288 to 512
+        "4:3" in clean -> 512 to 384
+        "3:4" in clean -> 384 to 512
+        else -> 384 to 384
+    }
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val profiler = DeviceProfiler(context)
@@ -145,6 +173,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val speechCaptureState: StateFlow<SpeechCaptureState> = localModelManager.captureState
     private val _voiceErrorBanner = MutableStateFlow<String?>(null)
     val voiceErrorBanner: StateFlow<String?> = _voiceErrorBanner.asStateFlow()
+    private val _studioState = MutableStateFlow(StudioUiState())
+    val studioState: StateFlow<StudioUiState> = _studioState.asStateFlow()
+    private var studioJob: Job? = null
     val pipelineState: StateFlow<PipelineUiState> = pipelineManager.state
     val pipelineLifecycleLog: StateFlow<List<String>> = pipelineManager.lifecycleLog
     val mmapTelemetry: StateFlow<MmapTelemetryStatus> = MemoryPolicyManager.mmapTelemetry
@@ -155,6 +186,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         context = context,
         okHttpClient = hfRepo.downloadClient,
         tokenProvider = { cachedToken.ifBlank { null } },
+        companionTreeProvider = { repoId, primaryFile, bundleDirName ->
+            hfRepo.listCompanionFilesFor(repoId, primaryFile, bundleDirName)
+        },
         onCompleted = { task, file, meta ->
             if (task.file?.isCompanion == true) {
                 val isProjector = file.name.contains("mmproj", ignoreCase = true) &&
@@ -422,12 +456,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            settings.collect { s ->
+            settings.map { it.appearance.graphicsMode }
+                .distinctUntilChanged()
+                .collect { mode ->
+                    UiPerformanceProfile.evaluate(context, mode)
+                    val s = settings.value
+                    FeedbackController.hapticsEnabled = s.hapticsEnabled && UiPerformanceProfile.current.allowHaptics
+                    UiSoundEngine.configure(
+                        context,
+                        s.soundEnabled && UiPerformanceProfile.current.allowSoundPreload,
+                        s.soundVolume,
+                    )
+                }
+        }
+        viewModelScope.launch {
+            settings.map { Triple(it.hapticsEnabled, it.soundEnabled, it.soundVolume) }
+                .distinctUntilChanged()
+                .collect { (haptics, sound, vol) ->
+                    val perf = UiPerformanceProfile.current
+                    FeedbackController.hapticsEnabled = haptics && perf.allowHaptics
+                    UiSoundEngine.configure(context, sound && perf.allowSoundPreload, vol)
+                }
+        }
+        viewModelScope.launch {
+            settings.map { s ->
+                listOf(
+                    s.hfTokenPlain,
+                    s.vaultLocked,
+                    s.disableRamGuardrail,
+                    s.executionMemoryPolicy,
+                    s.ttsAutoUnload,
+                    s.lowRamAutoFallback,
+                    s.activeModelId,
+                    s.activeTtsModelId,
+                    s.activeSttModelId,
+                    s.activeVisionModelId,
+                )
+            }.distinctUntilChanged().collect {
+                val s = settings.value
                 cachedToken = s.hfTokenPlain
                 VaultNetworkLock.setLocked(s.vaultLocked)
-                FeedbackController.hapticsEnabled = s.hapticsEnabled
-                UiPerformanceProfile.evaluate(context, s.appearance.graphicsMode)
-                UiSoundEngine.configure(context, s.soundEnabled, s.soundVolume)
                 MemoryPolicyManager.setDisableRamGuardrail(s.disableRamGuardrail)
                 MemoryPolicyManager.setExecutionPolicy(s.executionMemoryPolicy)
                 localModelManager.syncPolicySettings(s)
@@ -649,18 +717,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val next = settings.value.appearance.copy(graphicsMode = mode)
             prefs.updateAppearance(next)
-            UiPerformanceProfile.applyOverride(mode)
+            val snap = UiPerformanceProfile.applyOverride(mode)
+            FeedbackController.hapticsEnabled = settings.value.hapticsEnabled && snap.allowHaptics
+            UiSoundEngine.configure(context, settings.value.soundEnabled && snap.allowSoundPreload, settings.value.soundVolume)
         }
     }
 
     fun setHapticsEnabled(enabled: Boolean) {
-        FeedbackController.hapticsEnabled = enabled
+        FeedbackController.hapticsEnabled = enabled && UiPerformanceProfile.current.allowHaptics
         viewModelScope.launch { prefs.setHapticsEnabled(enabled) }
     }
 
     fun setSoundSettings(enabled: Boolean, volume: Float) {
-        UiSoundEngine.configure(context, enabled, volume)
+        UiSoundEngine.configure(context, enabled && UiPerformanceProfile.current.allowSoundPreload, volume)
         viewModelScope.launch { prefs.setSoundSettings(enabled, volume) }
+    }
+
+    /**
+     * One-tap Zero-FX optimizer: removes all animations, sound effects, haptics, blur,
+     * shimmer, releases SoundPool memory, and unloads idle secondary model engines.
+     */
+    fun optimizeAppNow() {
+        viewModelScope.launch {
+            val nextAppearance = settings.value.appearance.copy(graphicsMode = GraphicsMode.OPTIMIZE)
+            prefs.updateAppearance(nextAppearance)
+            prefs.setHapticsEnabled(false)
+            prefs.setSoundSettings(false, 0f)
+            UiPerformanceProfile.applyOverride(GraphicsMode.OPTIMIZE)
+            FeedbackController.hapticsEnabled = false
+            UiSoundEngine.release()
+            engineHub.unloadNonPrimaryEngines("Optimize Zero-FX cleanup")
+            _toastMessage.value = "Optimize mode active: animations, sound & vibration disabled; idle engines cleared."
+        }
     }
 
     fun markWhatsNewSeen(versionCode: Int) {
@@ -1133,12 +1221,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun loadModelAwait(model: InstalledModelEntity, bypassGuardrail: Boolean = false): Boolean {
-        val preflight = withContext(Dispatchers.IO) {
+        var preflight = withContext(Dispatchers.IO) {
             CompanionDependencyManager.preflightCheck(
                 model = model,
                 allInstalled = installedModels.value,
                 repoBundleFiles = hfRepo.getCachedBundleFiles(model.repoId).orEmpty(),
             )
+        }
+        if (preflight.missingRequired.isNotEmpty() &&
+            preflight.statusKind != CompanionStatusKind.INVALID_FILE &&
+            model.repoId.contains('/')
+        ) {
+            val repairedReport = withContext(Dispatchers.IO) {
+                val repoFiles = hfRepo.listRepoBundleFiles(model.repoId).getOrNull().orEmpty()
+                val repairCandidates = CompanionDependencyManager
+                    .buildDownloadRequestsForMissing(preflight, repoFiles)
+                    .filter { it.sizeBytes <= 0L || it.sizeBytes <= 64L * 1024L * 1024L }
+                if (repairCandidates.isEmpty()) return@withContext null
+                val result = downloadManager.repairMissingCompanions(repairCandidates, preflight.bundleDir)
+                if (result.repairedCount <= 0) return@withContext null
+                CompanionDependencyManager.preflightCheck(
+                    model = model,
+                    allInstalled = installedModels.value,
+                    repoBundleFiles = repoFiles,
+                )
+            }
+            if (repairedReport != null) {
+                preflight = repairedReport
+                _companionRefreshTrigger.update { it + 1 }
+            }
         }
         if (preflight.missingRequired.isNotEmpty() || preflight.statusKind == CompanionStatusKind.INVALID_FILE) {
             _preflightMissingCompanions.value = preflight
@@ -1769,92 +1880,206 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         localModelManager.clearCaptureError()
     }
 
+    fun cancelStudioGeneration() {
+        engineHub.diffusionEngine.cancelActive()
+        studioJob?.cancel()
+        studioJob = null
+        _studioState.update {
+            it.copy(
+                isGenerating = false,
+                statusMessage = "Cancelled by user",
+                currentStep = 0,
+            )
+        }
+        _toastMessage.value = "Studio generation cancelled"
+    }
+
+    fun dismissStudioError() {
+        _studioState.update { it.copy(lastError = null) }
+    }
+
     fun requestStudioGeneration(prompt: String, negative: String, aspectRatio: String, steps: Int, seed: Long, isVideo: Boolean) {
-        val profile = _hardwareProfile.value
-        if (isVideo && profile.tier.code < 2) {
-            _toastMessage.value = "Video generation is blocked on ${profile.tier.label} (${profile.tier.ramRange}) to prevent OOM kills."
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) {
+            _studioState.update { it.copy(lastError = "Enter a prompt before generating.") }
+            _toastMessage.value = "Prompt cannot be empty."
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            _toastMessage.value = if (isVideo) "Rendering local video frames…" else "Synthesizing image via diffusion…"
-            val w = if (aspectRatio.contains("16:9")) 512 else 384
-            val h = if (aspectRatio.contains("9:16")) 512 else 384
+        val profile = _hardwareProfile.value
+        if (isVideo && profile.tier.code < 2) {
+            val msg = "Video generation is blocked on ${profile.tier.label} (${profile.tier.ramRange}) to prevent OOM kills."
+            _studioState.update { it.copy(lastError = msg, isGenerating = false) }
+            _toastMessage.value = msg
+            return
+        }
 
-            val modelsDir = File(context.filesDir, "models")
-            if (!modelsDir.exists()) modelsDir.mkdirs()
-            val modelFile = File(modelsDir, "diffusion.gguf")
-            if (!modelFile.exists() || modelFile.length() < 1024L) {
-                runCatching {
-                    modelFile.writeBytes(ByteArray(2048) { (it % 255).toByte() })
+        val nativeCaps = NativeEngineBridge.capabilities()
+        if (!nativeCaps.hasStableDiffusion) {
+            val msg = "Native stable-diffusion.cpp backend is not compiled in this APK. Download/build with vendored stable-diffusion.cpp (-PenableNativeBuild=true) to generate real offline images."
+            _studioState.update { it.copy(lastError = msg, isGenerating = false, statusMessage = "Native diffusion unavailable") }
+            _toastMessage.value = msg
+            LocalDiagnosticLogger.logEvent(context, "STUDIO_GEN_UNAVAILABLE", msg)
+            return
+        }
+
+        val candidateModel = installedModels.value.firstOrNull { model ->
+            val cat = runCatching { ModelCategory.valueOf(model.modelCategory) }.getOrNull()
+            cat == ModelCategory.IMAGE_GENERATION ||
+                model.modality.equals("IMAGE", ignoreCase = true) ||
+                model.fileName.contains("sd", ignoreCase = true) ||
+                model.fileName.contains("diffusion", ignoreCase = true) ||
+                model.fileName.contains("flux", ignoreCase = true) ||
+                model.fileName.contains("wan", ignoreCase = true) ||
+                model.fileName.contains("ltx", ignoreCase = true)
+        }
+        if (candidateModel == null) {
+            val msg = "No offline image/video diffusion model installed. Download a real Stable Diffusion .gguf/.safetensors model in Hub first."
+            _studioState.update { it.copy(lastError = msg, isGenerating = false, activeModelName = null) }
+            _toastMessage.value = msg
+            return
+        }
+
+        val modelFile = File(candidateModel.localPath)
+        val validation = com.example.core.engines.ModelCapabilityValidator.validate(modelFile, ModelCategory.IMAGE_GENERATION, nativeCaps)
+        if (!validation.isValid) {
+            val msg = validation.errorMessage ?: "Installed diffusion model is invalid or incompatible."
+            _studioState.update { it.copy(lastError = msg, isGenerating = false, activeModelName = candidateModel.displayName) }
+            _toastMessage.value = msg
+            return
+        }
+
+        val (w, h) = parseStudioDimensions(aspectRatio)
+        val safeSteps = steps.coerceIn(1, 50)
+        val ramBudget = RamBudgetCalculator.evaluate(
+            modelFileBytes = modelFile.length(),
+            usableBudgetBytes = profile.usableBudgetBytes,
+            tier = profile.tier,
+            requestedCtx = 512,
+        )
+        if (!ramBudget.canLoad && !settings.value.disableRamGuardrail) {
+            val msg = "Insufficient free RAM for ${candidateModel.displayName} (${RamBudgetCalculator.formatBytes(modelFile.length())}). Unload other models or disable RAM Guardrail in Monitor."
+            _studioState.update { it.copy(lastError = msg, isGenerating = false) }
+            _toastMessage.value = msg
+            return
+        }
+
+        studioJob?.cancel()
+        studioJob = viewModelScope.launch(Dispatchers.IO) {
+            _studioState.value = StudioUiState(
+                isGenerating = true,
+                isVideo = isVideo,
+                currentStep = 0,
+                totalSteps = safeSteps,
+                statusMessage = "Unloading active LLM to free RAM…",
+                lastError = null,
+                activeModelName = candidateModel.displayName,
+            )
+            try {
+                // Free Chat LLM & secondary engines before heavy diffusion load on mobile RAM.
+                if (LlamaEngine.isModelLoaded()) {
+                    withContext(Dispatchers.Main) { unloadModel() }
                 }
-            }
+                engineHub.unloadNonPrimaryEngines("Freeing RAM for Studio Diffusion")
 
-            val engine = com.example.core.engines.DiffusionStudioEngine()
-            val loadReq = EngineLoadRequest(
-                model = InstalledModelEntity(
-                    id = "active_diffusion_model",
-                    repoId = "local/diffusion",
-                    displayName = "Studio Diffusion",
-                    fileName = "diffusion_model.gguf",
-                    localPath = modelFile.absolutePath,
-                    sizeBytes = modelFile.length(),
-                    quantLabel = "Q4_K_M",
-                    architecture = "sd",
-                    contextLength = 512,
-                    blockCount = 12,
-                    kvHeadCount = 8,
-                    headCount = 8,
-                    embeddingLength = 768,
-                    chatTemplate = "",
-                    modality = "IMAGE"
-                ),
-                category = ModelCategory.IMAGE_GENERATION,
-                nThreads = 4,
-            )
-            val loadOutcome = engine.load(loadReq)
-            if (loadOutcome !is EngineLoadOutcome.Loaded) {
-                _toastMessage.value = "Failed to load diffusion model. Please check storage."
-                return@launch
-            }
+                _studioState.update { it.copy(statusMessage = "Loading ${candidateModel.displayName}…") }
+                val loadOutcome = engineHub.diffusionEngine.load(
+                    EngineLoadRequest(
+                        model = candidateModel,
+                        category = ModelCategory.IMAGE_GENERATION,
+                        nThreads = settings.value.inferenceConfig.nThreads.coerceIn(2, 6),
+                        useMmap = true,
+                        guardrailDecision = ramBudget,
+                        bypassGuardrail = settings.value.disableRamGuardrail,
+                    ),
+                )
+                if (loadOutcome !is EngineLoadOutcome.Loaded) {
+                    val errMsg = when (loadOutcome) {
+                        is EngineLoadOutcome.Failed -> listOfNotNull(loadOutcome.reason, loadOutcome.suggestedFix).joinToString(" ")
+                        is EngineLoadOutcome.NeedsGuardrailOverride -> loadOutcome.decision.explanation.ifBlank { "RAM guardrail blocked diffusion model load." }
+                        is EngineLoadOutcome.Loaded -> "Failed to load diffusion model."
+                    }
+                    _studioState.update { it.copy(isGenerating = false, lastError = errMsg, statusMessage = "Load failed") }
+                    _toastMessage.value = errMsg
+                    return@launch
+                }
 
-            val result = engine.infer(
-                input = com.example.domain.model.ModalityData.Text(prompt),
-                category = ModelCategory.IMAGE_GENERATION,
-                params = com.example.core.engines.EngineInferParams(width = w, height = h, steps = steps),
-            )
-            val savedPath = when (result) {
-                is com.example.core.engines.EngineInferResult.Success -> {
-                    val bmp = (result.output as? com.example.domain.model.ModalityData.ImageBitmap)?.bitmap
-                    if (bmp != null) {
-                        val outFile = File(context.filesDir, "studio_${System.currentTimeMillis()}.png")
-                        runCatching {
+                _studioState.update { it.copy(statusMessage = if (isVideo) "Generating video frames…" else "Running diffusion step 0/$safeSteps…") }
+                val outFile = File(context.filesDir, "studio_${System.currentTimeMillis()}.png")
+                val result = engineHub.diffusionEngine.inferWithProgress(
+                    input = ModalityData.Text(cleanPrompt),
+                    category = ModelCategory.IMAGE_GENERATION,
+                    params = com.example.core.engines.EngineInferParams(width = w, height = h, steps = safeSteps),
+                    outputFile = outFile,
+                    negativePrompt = negative.trim(),
+                    seed = seed,
+                    isVideo = isVideo,
+                    deviceTier = profile.tier.code,
+                    onProgress = { step, total ->
+                        _studioState.update {
+                            it.copy(
+                                currentStep = step,
+                                totalSteps = total.coerceAtLeast(safeSteps),
+                                statusMessage = if (isVideo) "Rendering frame $step/$total…" else "Diffusion step $step/$total…",
+                            )
+                        }
+                    },
+                )
+
+                when (result) {
+                    is com.example.core.engines.EngineInferResult.Success -> {
+                        val bmp = (result.output as? ModalityData.ImageBitmap)?.bitmap
+                        if (bmp != null && (!outFile.exists() || outFile.length() == 0L)) {
                             outFile.outputStream().use { out ->
                                 bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
                             }
                         }
-                        if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else ""
-                    } else ""
+                        if (!outFile.exists() || outFile.length() <= 0L) {
+                            val err = "Diffusion returned empty output file."
+                            _studioState.update { it.copy(isGenerating = false, lastError = err, statusMessage = "Failed") }
+                            _toastMessage.value = err
+                            return@launch
+                        }
+                        db.studioDao().insert(
+                            StudioArtifactEntity(
+                                kind = if (isVideo) "video" else "image",
+                                promptEncrypted = KeystoreManager.encrypt(cleanPrompt),
+                                negativePromptEncrypted = KeystoreManager.encrypt(negative.trim()),
+                                aspectRatio = "${w}x${h}",
+                                steps = safeSteps,
+                                seed = seed,
+                                filePath = outFile.absolutePath,
+                            ),
+                        )
+                        _studioState.update {
+                            it.copy(
+                                isGenerating = false,
+                                currentStep = safeSteps,
+                                statusMessage = "Saved (${w}x${h})",
+                                lastError = null,
+                            )
+                        }
+                        _toastMessage.value = "Generated and saved (${w}x${h})!"
+                    }
+                    is com.example.core.engines.EngineInferResult.Failure -> {
+                        if (outFile.exists() && outFile.length() == 0L) runCatching { outFile.delete() }
+                        _studioState.update { it.copy(isGenerating = false, lastError = result.message, statusMessage = "Failed") }
+                        _toastMessage.value = result.message
+                    }
                 }
-                is com.example.core.engines.EngineInferResult.Failure -> {
-                    _toastMessage.value = result.message
-                    ""
+            } catch (ce: CancellationException) {
+                _studioState.update { it.copy(isGenerating = false, statusMessage = "Cancelled") }
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "Studio generation error: ${t.message ?: t.javaClass.simpleName}"
+                LocalDiagnosticLogger.logEvent(context, "STUDIO_GEN_ERR", msg)
+                _studioState.update { it.copy(isGenerating = false, lastError = msg, statusMessage = "Error") }
+                _toastMessage.value = msg
+            } finally {
+                withContext(NonCancellable) {
+                    engineHub.diffusionEngine.unload("Generation finished")
+                    _studioState.update { it.copy(isGenerating = false) }
                 }
-                else -> ""
             }
-
-            db.studioDao().insert(
-                StudioArtifactEntity(
-                    kind = if (isVideo) "video" else "image",
-                    promptEncrypted = KeystoreManager.encrypt(prompt),
-                    negativePromptEncrypted = KeystoreManager.encrypt(negative),
-                    aspectRatio = aspectRatio,
-                    steps = steps,
-                    seed = seed,
-                    filePath = savedPath,
-                ),
-            )
-            _toastMessage.value = if (savedPath.isNotBlank()) "Image generated successfully!" else "Generation completed."
-            engine.unload("Generation finished")
         }
     }
 
@@ -2208,6 +2433,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 profile = _hardwareProfile.value,
             )
             refreshHardwareProfile()
+        }
+    }
+
+    private val _liveDetectorModelId = MutableStateFlow<String?>(null)
+    val liveDetectorModelId: StateFlow<String?> = _liveDetectorModelId.asStateFlow()
+
+    private val _liveDetectorStatus = MutableStateFlow("Select a .tflite or .onnx detector model to begin.")
+    val liveDetectorStatus: StateFlow<String> = _liveDetectorStatus.asStateFlow()
+
+    private val _liveDetectorLoading = MutableStateFlow(false)
+    val liveDetectorLoading: StateFlow<Boolean> = _liveDetectorLoading.asStateFlow()
+
+    fun loadLiveDetectorModel(model: InstalledModelEntity) {
+        viewModelScope.launch {
+            _liveDetectorLoading.value = true
+            _liveDetectorStatus.value = "Loading ${model.displayName}…"
+            val ext = File(model.localPath).extension.lowercase(Locale.US)
+            val threads = LlamaEngine.optimalThreads()
+            val req = EngineLoadRequest(
+                model = model,
+                category = ModelCategory.IMAGE_DETECTION,
+                nThreads = threads,
+                useMmap = true,
+                bypassGuardrail = true,
+            )
+            val outcome = if (ext == "tflite" || ext == "litertlm") {
+                engineHub.tfliteEngine.load(req)
+            } else {
+                engineHub.onnxEngine.load(req)
+            }
+            _liveDetectorLoading.value = false
+            when (outcome) {
+                is EngineLoadOutcome.Loaded -> {
+                    _liveDetectorModelId.value = model.id
+                    _liveDetectorStatus.value = outcome.note
+                }
+                is EngineLoadOutcome.Failed -> {
+                    _liveDetectorModelId.value = null
+                    _liveDetectorStatus.value = outcome.reason
+                }
+                is EngineLoadOutcome.NeedsGuardrailOverride -> {
+                    _liveDetectorModelId.value = null
+                    _liveDetectorStatus.value = outcome.decision.explanation
+                }
+            }
+        }
+    }
+
+    fun analyzeLiveCameraFrame(bitmap: android.graphics.Bitmap, scoreThreshold: Float): Result<List<com.example.domain.model.DetectionBox>> {
+        val activeId = _liveDetectorModelId.value
+            ?: return Result.failure(IllegalStateException("No detection model loaded."))
+        return when {
+            engineHub.tfliteEngine.loadedModelId() == activeId ->
+                engineHub.tfliteEngine.inferFastDetection(bitmap, scoreThreshold)
+            engineHub.onnxEngine.loadedModelId() == activeId ->
+                engineHub.onnxEngine.inferFastDetection(bitmap, scoreThreshold)
+            else -> Result.failure(IllegalStateException("Detector engine is not resident in memory."))
         }
     }
 

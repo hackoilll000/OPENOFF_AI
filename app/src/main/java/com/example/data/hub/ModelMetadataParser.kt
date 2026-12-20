@@ -269,8 +269,26 @@ object ModelMetadataParser {
     }
 
     private fun parseOnnxDescriptor(file: File, combinedHint: String): ParsedModelDescriptor {
-        val sidecarJson = File("${file.absolutePath}.json")
-        val sidecarBlob = if (sidecarJson.exists()) runCatching { sidecarJson.readText().take(8192).lowercase() }.getOrDefault("") else ""
+        val dir = file.parentFile
+        val sidecarBlob = buildString {
+            listOfNotNull(
+                File("${file.absolutePath}.json"),
+                dir?.let { File(it, "${file.nameWithoutExtension}.json") },
+                dir?.let { File(it, "config.json") },
+                dir?.let { File(it, "generation_config.json") },
+                dir?.let { File(it, "preprocessor_config.json") },
+                dir?.let { File(it, "tokenizer_config.json") },
+                dir?.let { File(it, "scheduler_config.json") },
+                dir?.let { File(it, "tokens.txt") },
+            ).filter { it.exists() && it.isFile }
+                .forEach { f ->
+                    append(' ')
+                    append(runCatching { f.readText().take(8192).lowercase() }.getOrDefault(""))
+                }
+            if (dir?.let { File(it, "voices.bin") }?.exists() == true) {
+                append(" kokoro voices.bin")
+            }
+        }
         val graphBlob = "$combinedHint $sidecarBlob ${readAsciiSnippet(file, 256 * 1024)}"
 
         val category = when {

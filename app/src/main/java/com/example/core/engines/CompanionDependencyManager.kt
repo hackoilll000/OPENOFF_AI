@@ -683,12 +683,24 @@ object CompanionDependencyManager {
                 lower == "tokens.txt" ||
                 lower.endsWith("tokens.txt") ||
                 lower == "config.json" ||
+                lower == "generation_config.json" ||
+                lower == "preprocessor_config.json" ||
+                lower == "feature_extractor_config.json" ||
+                lower == "scheduler_config.json" ||
                 lower == "tokenizer.json" ||
                 lower == "tokenizer_config.json" ||
                 lower == "tokenizer.model" ||
                 lower == "vocab.json" ||
                 lower == "merges.txt" ||
-                lower == "model_index.json"
+                lower == "model_index.json" ||
+                lower == "voices.bin" ||
+                lower == "voices.npz" ||
+                lower.endsWith(".pt") ||
+                lower.endsWith(".npz") ||
+                lower.endsWith(".npy") ||
+                lower.endsWith(".fst") ||
+                lower.endsWith(".lexicon") ||
+                lower.contains("phoneme")
         }.forEach { cfg ->
             enqueueCompanion(cfg, cfg.fileName)
         }
@@ -834,10 +846,21 @@ object CompanionDependencyManager {
     private fun findLocalInBundle(bundleDir: File, vararg names: String): File? {
         for (name in names) {
             val f = File(bundleDir, name)
-            if (f.exists() && f.isFile && f.length() > 0L) return f
+            if (!f.exists() || !f.isFile || f.length() <= 0L) continue
+            if (f.extension.equals("json", ignoreCase = true) && !isValidJsonFile(f)) continue
+            return f
         }
         return null
     }
+
+    private fun isValidJsonFile(file: File): Boolean = runCatching {
+        if (!file.exists() || !file.isFile || file.length() < 2L) return false
+        val raw = file.readText().trim()
+        if (raw.isEmpty()) return false
+        val first = raw.first()
+        val last = raw.last()
+        (first == '{' && last == '}') || (first == '[' && last == ']')
+    }.getOrDefault(false)
 
     private fun findDiffusionFile(rootDir: File, vararg relativePaths: String): File? {
         for (rel in relativePaths) {

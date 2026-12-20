@@ -33,6 +33,12 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
+import kotlin.random.Random
+
+data class CompanionRepairResult(
+    val repairedCount: Int,
+    val failedNames: List<String>,
+)
 
 enum class DownloadStatus {
     QUEUED,
@@ -138,6 +144,7 @@ class ModelDownloadManager(
     private val tokenProvider: () -> String? = { null },
     private val parallelThresholdBytes: Long = DEFAULT_PARALLEL_THRESHOLD_BYTES,
     private val maxParallelStreams: Int = DEFAULT_MAX_PARALLEL_STREAMS,
+    private val companionTreeProvider: (suspend (repoId: String, primaryFile: HubModelFile, bundleDirName: String) -> List<HubModelFile>)? = null,
     private val onCompleted: suspend (DownloadTaskState, File, GgufMetadata?) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -566,7 +573,7 @@ class ModelDownloadManager(
                 }
 
                 persistCounter++
-                if (persistCounter % 3 == 0) {
+                if (persistCounter % 4 == 0) {
                     persistManifest()
                 }
                 if (now - lastNotifMs >= 600L) {
@@ -660,7 +667,7 @@ class ModelDownloadManager(
                         } catch (t: Throwable) {
                             lastErr = t
                             attempts++
-                            if (attempts < MAX_RETRIES) delay(400L * attempts)
+                            if (attempts < MAX_RETRIES) delay(computeBackoffMs(attempts))
                         }
                     }
                     if (chunkDone.get(idx) < chunk.totalLength && lastErr != null) {
@@ -709,7 +716,7 @@ class ModelDownloadManager(
             } catch (t: Throwable) {
                 attempt++
                 if (attempt >= MAX_RETRIES) throw t
-                delay(450L * attempt)
+                delay(computeBackoffMs(attempt))
             }
         }
     }
@@ -836,34 +843,164 @@ class ModelDownloadManager(
         }
     }
 
-    private fun downloadUniversalCompanions(file: HubModelFile, finalFile: File) {
+    private suspend fun downloadUniversalCompanions(file: HubModelFile, finalFile: File) {
+        val bundleDir = finalFile.parentFile ?: return
+        val bundleDirName = bundleDir.name
+        val planned = runCatching {
+            companionTreeProvider?.invoke(file.repoId, file, bundleDirName).orEmpty()
+        }.getOrDefault(emptyList())
+
+        if (planned.isNotEmpty()) {
+            val lightweight = planned.filter { comp ->
+                comp.sizeBytes <= 0L || comp.sizeBytes <= MAX_AUTO_COMPANION_BYTES
+            }
+            for (comp in lightweight) {
+                val target = targetFileFor(comp)
+                if (target.exists() && target.length() > 0L) {
+                    if (!target.extension.equals("json", ignoreCase = true) || isValidJsonPayload(target)) {
+                        continue
+                    }
+                }
+                fetchCompanionWithRetry(comp.downloadUrl, target, comp.sha256Oid)
+            }
+            return
+        }
+
         val baseDownloadUrl = file.downloadUrl
         val stem = finalFile.nameWithoutExtension
         val potentialCompanions = listOf(
             buildCompanionUrl(baseDownloadUrl, appendExtension = ".json") to File("${finalFile.absolutePath}.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "${finalFile.name}.json") to File(finalFile.parentFile, "${finalFile.name}.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "$stem.json") to File(finalFile.parentFile, "$stem.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "config.json") to File(finalFile.parentFile, "config.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokenizer.json") to File(finalFile.parentFile, "tokenizer.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokenizer_config.json") to File(finalFile.parentFile, "tokenizer_config.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokens.txt") to File(finalFile.parentFile, "tokens.txt"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "$stem.tokens.txt") to File(finalFile.parentFile, "$stem.tokens.txt"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "vocab.json") to File(finalFile.parentFile, "vocab.json"),
-            buildCompanionUrl(baseDownloadUrl, siblingFile = "model_index.json") to File(finalFile.parentFile, "model_index.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "${finalFile.name}.json") to File(bundleDir, "${finalFile.name}.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "$stem.json") to File(bundleDir, "$stem.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "config.json") to File(bundleDir, "config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "generation_config.json") to File(bundleDir, "generation_config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "preprocessor_config.json") to File(bundleDir, "preprocessor_config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "feature_extractor_config.json") to File(bundleDir, "feature_extractor_config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "scheduler_config.json") to File(bundleDir, "scheduler_config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokenizer.json") to File(bundleDir, "tokenizer.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokenizer_config.json") to File(bundleDir, "tokenizer_config.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokenizer.model") to File(bundleDir, "tokenizer.model"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "tokens.txt") to File(bundleDir, "tokens.txt"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "$stem.tokens.txt") to File(bundleDir, "$stem.tokens.txt"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "vocab.json") to File(bundleDir, "vocab.json"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "merges.txt") to File(bundleDir, "merges.txt"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "voices.bin") to File(bundleDir, "voices.bin"),
+            buildCompanionUrl(baseDownloadUrl, siblingFile = "model_index.json") to File(bundleDir, "model_index.json"),
         )
         for ((url, target) in potentialCompanions) {
-            if (url == baseDownloadUrl || (target.exists() && target.length() > 0L)) continue
-            runCatching {
-                okHttpClient.newCall(buildRequest(url).build()).execute().use { scResp ->
-                    if (scResp.isSuccessful) {
-                        scResp.body?.bytes()?.takeIf { it.isNotEmpty() }?.let { bytes ->
-                            target.parentFile?.mkdirs()
-                            target.writeBytes(bytes)
-                        }
-                    }
+            if (url == baseDownloadUrl) continue
+            if (target.exists() && target.length() > 0L) {
+                if (!target.extension.equals("json", ignoreCase = true) || isValidJsonPayload(target)) {
+                    continue
                 }
             }
+            fetchCompanionWithRetry(url, target, expectedSha256 = null)
         }
+    }
+
+    /**
+     * Silently re-fetches missing or corrupt companion files into `bundleDir` with atomic writes
+     * and exponential backoff before model initialization.
+     */
+    suspend fun repairMissingCompanions(
+        missing: List<HubModelFile>,
+        bundleDir: File,
+    ): CompanionRepairResult {
+        var repaired = 0
+        val failed = mutableListOf<String>()
+        for (comp in missing) {
+            val rawRel = comp.targetRelativePath?.takeIf { it.isNotBlank() } ?: comp.fileName
+            val safeSegments = rawRel.replace('\\', '/')
+                .split('/')
+                .map { sanitizeFileName(it) }
+                .filter { it.isNotBlank() && it != "." && it != ".." }
+            val target = if (safeSegments.isEmpty()) {
+                File(bundleDir, sanitizeFileName(comp.fileName))
+            } else {
+                var cur = bundleDir
+                for (i in 0 until safeSegments.size - 1) {
+                    cur = File(cur, safeSegments[i])
+                }
+                File(cur, safeSegments.last())
+            }
+            if (fetchCompanionWithRetry(comp.downloadUrl, target, comp.sha256Oid)) {
+                repaired++
+            } else {
+                failed += comp.fileName
+            }
+        }
+        return CompanionRepairResult(repairedCount = repaired, failedNames = failed)
+    }
+
+    private suspend fun fetchCompanionWithRetry(
+        url: String,
+        target: File,
+        expectedSha256: String?,
+    ): Boolean {
+        val normalizedHash = expectedSha256?.lowercase(Locale.US)?.removePrefix("sha256:")
+            ?.takeIf { it.length == 64 }
+        for (attempt in 1..MAX_RETRIES) {
+            val tmp = File(target.parentFile ?: modelsDir, "${target.name}.repair.tmp")
+            val ok = runCatching {
+                target.parentFile?.mkdirs()
+                okHttpClient.newCall(buildRequest(url).build()).execute().use { resp ->
+                    if (resp.code == 404 || resp.code == 401 || resp.code == 403) return false
+                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                    val body = resp.body ?: return false
+                    FileOutputStream(tmp).use { out ->
+                        body.byteStream().use { ins ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = ins.read(buf)
+                                if (read == -1) break
+                                out.write(buf, 0, read)
+                            }
+                        }
+                        runCatching { out.fd.sync() }
+                    }
+                    if (!tmp.exists() || tmp.length() == 0L) {
+                        tmp.delete()
+                        return false
+                    }
+                    if (target.extension.equals("json", ignoreCase = true) && !isValidJsonPayload(tmp)) {
+                        tmp.delete()
+                        return false
+                    }
+                    if (normalizedHash != null && !computeSha256(tmp).equals(normalizedHash, ignoreCase = true)) {
+                        tmp.delete()
+                        throw IOException("SHA-256 mismatch for companion ${target.name}")
+                    }
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    true
+                }
+            }.getOrElse {
+                runCatching { tmp.delete() }
+                false
+            }
+            if (ok) return true
+            if (attempt < MAX_RETRIES) delay(computeBackoffMs(attempt))
+        }
+        return false
+    }
+
+    private fun isValidJsonPayload(file: File): Boolean = runCatching {
+        if (!file.exists() || !file.isFile || file.length() < 2L) return false
+        val text = file.readText().trim()
+        if (text.isEmpty()) return false
+        val first = text.first()
+        val last = text.last()
+        (first == '{' && last == '}') || (first == '[' && last == ']')
+    }.getOrDefault(false)
+
+    private fun computeBackoffMs(attempt: Int): Long {
+        val exp = 1L shl attempt.coerceIn(0, 4)
+        val base = (400L * exp).coerceAtMost(8_000L)
+        val jitter = Random.nextLong(50L, 350L)
+        return (base + jitter).coerceAtMost(8_000L)
     }
 
     private fun buildRequest(url: String): Request.Builder {
@@ -903,10 +1040,20 @@ class ModelDownloadManager(
     }
 
     private fun computeOptimalStreams(totalBytes: Long, maxStreams: Int): Int {
+        val deviceCap = Runtime.getRuntime().availableProcessors().let { cores ->
+            when {
+                cores >= 8 -> 8
+                cores >= 6 -> 6
+                else -> 4
+            }
+        }
+        val effectiveCap = maxOf(maxStreams, deviceCap).coerceIn(1, 8)
         return when {
             totalBytes < parallelThresholdBytes -> 1
-            totalBytes < parallelThresholdBytes * 2L -> maxStreams.coerceAtMost(2)
-            else -> maxStreams.coerceIn(1, 6)
+            totalBytes < 512L * 1024L -> effectiveCap.coerceAtMost(2)
+            totalBytes < 16L * 1024L * 1024L -> effectiveCap.coerceAtMost(4)
+            totalBytes < 96L * 1024L * 1024L -> effectiveCap.coerceAtMost(6)
+            else -> effectiveCap
         }
     }
 
@@ -936,10 +1083,11 @@ class ModelDownloadManager(
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
 
     companion object {
-        const val DEFAULT_PARALLEL_THRESHOLD_BYTES: Long = 8L * 1024L * 1024L
-        const val DEFAULT_MAX_PARALLEL_STREAMS: Int = 4
-        private const val STREAM_BUFFER_BYTES: Int = 256 * 1024
-        private const val MAX_RETRIES: Int = 3
+        const val DEFAULT_PARALLEL_THRESHOLD_BYTES: Long = 4L * 1024L * 1024L
+        const val DEFAULT_MAX_PARALLEL_STREAMS: Int = 8
+        private const val STREAM_BUFFER_BYTES: Int = 512 * 1024
+        private const val MAX_RETRIES: Int = 4
+        private const val MAX_AUTO_COMPANION_BYTES: Long = 64L * 1024L * 1024L
         private val COMPONENT_SUBDIRS = setOf(
             "vae",
             "text_encoder",

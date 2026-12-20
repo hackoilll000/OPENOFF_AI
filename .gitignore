@@ -10,6 +10,8 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+**/build/
+.build-outputs/
 /captures
 .externalNativeBuild
 .cxx
@@ -17,4 +19,15 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+.aistudio/
 
+# Large vendored third-party native repos (fetched cleanly by ./native-core/scripts/vendor_deps.sh & CI)
+native-core/third_party/stable-diffusion.cpp/
+native-core/third_party/llama.cpp/
+native-core/third_party/whisper.cpp/
+
+# Explicitly include the optimized release APK and checksums
+!APK_Release/
+!APK_Release/*.apk
+!APK_Release/SHA256SUMS.txt
+!APK_Release/README.md

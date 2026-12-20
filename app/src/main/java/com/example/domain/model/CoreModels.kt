@@ -104,7 +104,8 @@ enum class ThemeMode(val label: String) {
 enum class GraphicsMode(val label: String) {
     AUTO("Auto"),
     SMOOTH("Smooth"),
-    BATTERY_LITE("Battery"),
+    BATTERY_LITE("Fast"),
+    OPTIMIZE("Optimize"),
 }
 
 enum class AccentPreset(val label: String) {
@@ -114,6 +115,9 @@ enum class AccentPreset(val label: String) {
     DEEP_EMERALD("Deep Emerald"),
     MONOCHROME("Monochrome"),
     ELECTRIC_SLATE("Electric Slate"),
+    NORDIC_ICE("Nordic Ice"),
+    AMBER_SAND("Amber Sand"),
+    CYBER_MINT("Cyber Mint"),
 }
 
 enum class MessageStyle(val label: String) {

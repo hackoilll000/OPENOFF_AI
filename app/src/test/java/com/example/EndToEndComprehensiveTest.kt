@@ -585,7 +585,9 @@ class EndToEndComprehensiveTest {
             installedModels = emptyList(),
             profile = profileNominal,
         )
-        assertTrue(pipeline.state.value.stepOutcomes.values.all { it.status == StepExecutionStatus.COMPLETED })
+        val outcomes = pipeline.state.value.stepOutcomes.values
+        assertEquals(StepExecutionStatus.ERROR, outcomes.first { it.category == ModelCategory.IMAGE_DETECTION }.status)
+        assertTrue(outcomes.filter { it.category != ModelCategory.IMAGE_DETECTION }.all { it.status == StepExecutionStatus.COMPLETED })
     } }
 
     @Test

@@ -65,10 +65,10 @@ object ModelExecutionRouter {
             ModelCategory.TEXT_TO_SPEECH,
             ModelCategory.TEXT_TO_AUDIO_MUSIC,
             ModelCategory.TRANSLATION,
-            -> if (parsed.format == ModelFormat.GGUF && category == ModelCategory.TEXT_TO_SPEECH) {
-                EngineType.ONNX_RUNTIME
-            } else {
-                parsed.engineType
+            -> when {
+                parsed.format == ModelFormat.GGUF && category == ModelCategory.TEXT_TO_SPEECH -> EngineType.LLAMA_CPP
+                parsed.format == ModelFormat.GGUF && category == ModelCategory.TRANSLATION -> EngineType.LLAMA_CPP
+                else -> parsed.engineType
             }
             ModelCategory.SPEECH_TO_TEXT ->
                 if (parsed.format == ModelFormat.ONNX) EngineType.ONNX_RUNTIME else EngineType.WHISPER_CPP

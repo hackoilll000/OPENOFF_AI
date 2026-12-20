@@ -95,7 +95,7 @@ EngineStatus EngineOrchestrator::load_image_engine(const RuntimeConfig& config) 
     std::lock_guard<std::mutex> lock(mutex_);
     evict_heavy_except_locked(EngineModality::ImageGen);
     const EngineStatus status = image_gen_->load(config);
-    active_heavy_ = (status == EngineModality::Ok) ? EngineModality::ImageGen : EngineModality::None;
+    active_heavy_ = (status == EngineStatus::Ok) ? EngineModality::ImageGen : EngineModality::None;
     return status;
 }
 

@@ -66,16 +66,19 @@ class AudioWhisperEngine(
                 )
             }
 
-            activeModelId = request.model.id
-            activeModelPath = file.absolutePath
-            activeModelSizeBytes = file.length()
             val nativeReady = NativeEngineBridge.capabilities().hasWhisper
             if (!nativeReady) {
+                activeModelId = null
+                activeModelPath = null
+                activeModelSizeBytes = 0L
                 return@withContext EngineLoadOutcome.Failed(
                     reason = "Native whisper.cpp decoder is not compiled in this APK for ${file.name}.",
                     suggestedFix = "Use an .onnx ASR model (Sherpa/ONNX) or enable 'Use System Default STT' in Monitor → Model Slots.",
                 )
             }
+            activeModelId = request.model.id
+            activeModelPath = file.absolutePath
+            activeModelSizeBytes = file.length()
             EngineLoadOutcome.Loaded(
                 engineType = engineType,
                 activeModelId = request.model.id,
@@ -157,9 +160,13 @@ class AudioWhisperEngine(
 
     override suspend fun unload(reason: String) {
         withContext(Dispatchers.IO) {
+            val wasOnnx = activeModelPath?.endsWith(".onnx", ignoreCase = true) == true
             activeModelId = null
             activeModelPath = null
             activeModelSizeBytes = 0L
+            if (wasOnnx) {
+                onnxEngine?.unload(reason)
+            }
         }
     }
 }

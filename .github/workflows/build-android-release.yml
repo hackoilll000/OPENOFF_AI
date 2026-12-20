@@ -10,7 +10,7 @@ on:
 jobs:
   verify-source:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -24,13 +24,56 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Android SDK
+      - name: Cache Android NDK r27 & CMake 3.22.1
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/27.2.12479018
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-ndk-27.2.12479018-cmake-3.22.1
+
+      - name: Install Android SDK, NDK r27 & CMake 3.22.1
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+          packages: "platform-tools platforms;android-36 platforms;android-37 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1"
+
+      - name: Vendor complete stable-diffusion.cpp (+ ggml)
+        run: |
+          chmod +x native-core/scripts/vendor_deps.sh
+          ./native-core/scripts/vendor_deps.sh
+
+      - name: Pre-build strict native source gate
+        run: |
+          test -f native-core/CMakeLists.txt
+          test -f native-core/third_party/stable-diffusion.cpp/CMakeLists.txt
+          test -d native-core/third_party/stable-diffusion.cpp/src
+          test -f native-core/third_party/stable-diffusion.cpp/ggml/CMakeLists.txt
+          test -d native-core/third_party/stable-diffusion.cpp/ggml/src
 
       - name: Cache Gradle packages
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run JVM & Robolectric unit tests (no APK artifact generated on GitHub)
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Run JVM & Robolectric unit tests (strict native enabled)
+        run: ./gradlew :app:testDebugUnitTest -PenableNativeBuild=true -PstrictNativeBuild=true --stacktrace
+
+      - name: Build Debug APK with native C++20 core (liblocalvault_core.so)
+        run: ./gradlew :app:assembleDebug -PenableNativeBuild=true -PstrictNativeBuild=true --stacktrace
+
+      - name: Verify NATIVE_CORE_ENABLED=true and all native .so binaries in APK
+        run: |
+          BUILD_CFG="app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java"
+          test -f "$BUILD_CFG"
+          grep -q "NATIVE_CORE_ENABLED = true" "$BUILD_CFG" || { echo "ERROR: NATIVE_CORE_ENABLED is not true!"; exit 1; }
+          grep -q "NATIVE_SD_ENABLED = true" "$BUILD_CFG" || { echo "ERROR: NATIVE_SD_ENABLED is not true!"; exit 1; }
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          for SO in liblocalvault_core.so libonnxruntime.so librnllama.so libtensorflowlite_jni.so; do
+            unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/${SO}" || { echo "ERROR: Missing lib/arm64-v8a/${SO} in APK!"; exit 1; }
+          done
+          echo "Verified all required arm64-v8a native libraries and NATIVE_CORE_ENABLED=true."
+
+      - name: Upload verified APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalVault-native-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

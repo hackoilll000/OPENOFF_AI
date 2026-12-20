@@ -22,26 +22,61 @@ val appVersionPatch = versionProps.getProperty("VERSION_PATCH", "0").trim().toIn
 val appVersionCode = versionProps.getProperty("VERSION_CODE", "2").trim().toIntOrNull() ?: 2
 val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
 
-// Unified native C++20 llama.cpp build (libllama_latest.so with ggml + clip/mtmd, arm64-v8a)
-// is enabled automatically when a llama.cpp source tree and Android NDK/CMake are present
-// (e.g. GitHub Actions CI or local Android Studio with NDK r27).
-// Override explicitly with `-PenableNativeBuild=false` or `-PenableNativeBuild=true`.
+// Native C++20 inference build:
+//   - Defaults to enableNativeBuild=true (set in gradle.properties and defaulted here).
+//   - Strictly requires complete native-core/CMakeLists.txt + stable-diffusion.cpp (CMakeLists.txt + src/ + ggml/)
+//     when -PstrictNativeBuild=true (enforced in GitHub Actions CI).
+//   - Override explicitly with `-PenableNativeBuild=false` only for pure Kotlin/JVM dev builds.
 val explicitNativeFlag: Boolean? =
     providers.gradleProperty("enableNativeBuild").orNull?.toBooleanStrictOrNull()
+val enableNativeBuild: Boolean =
+    explicitNativeFlag ?: true
+val strictNativeBuild: Boolean =
+    providers.gradleProperty("strictNativeBuild").orNull?.toBooleanStrictOrNull() ?: false
+val nativeCoreCmakeFile = file("${rootDir}/native-core/CMakeLists.txt")
+val nativeCorePresent: Boolean =
+    nativeCoreCmakeFile.exists()
+val sdDir = file("${rootDir}/native-core/third_party/stable-diffusion.cpp")
+val sdSourcePresent: Boolean =
+    file("${sdDir}/CMakeLists.txt").exists() &&
+        file("${sdDir}/src").isDirectory &&
+        file("${sdDir}/ggml/CMakeLists.txt").exists()
+val whisperSourcePresent: Boolean =
+    file("${rootDir}/native-core/third_party/whisper.cpp/CMakeLists.txt").exists() &&
+        file("${rootDir}/native-core/third_party/whisper.cpp/src").isDirectory
+val sherpaPrebuiltPresent: Boolean =
+    file("${rootDir}/native-core/third_party/sherpa-onnx").listFiles()?.isNotEmpty() == true
+val llamaCoreSourcePresent: Boolean =
+    file("${rootDir}/native-core/third_party/llama.cpp/CMakeLists.txt").exists() &&
+        file("${rootDir}/native-core/third_party/llama.cpp/src").isDirectory
 val llamaLatestSourcePresent: Boolean =
     file("${projectDir}/src/main/cpp/llama.cpp/CMakeLists.txt").exists() ||
         file("${projectDir}/src/main/cpp/llama_latest/CMakeLists.txt").exists() ||
         file("${rootDir}/native-core/third_party/llama_latest/CMakeLists.txt").exists()
-val llamaLegacySourcePresent: Boolean =
-    file("${projectDir}/src/main/cpp/llama_legacy/CMakeLists.txt").exists() ||
-        file("${rootDir}/native-core/third_party/llama_legacy/CMakeLists.txt").exists()
-val llamaSourcePresent: Boolean = llamaLatestSourcePresent
 val sdkRootPath: String? = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
 val hasNdkToolchain: Boolean = sdkRootPath?.let { root ->
     file("${root}/ndk").listFiles()?.isNotEmpty() == true &&
         file("${root}/cmake").listFiles()?.isNotEmpty() == true
 } ?: false
-val enableNativeBuild: Boolean = explicitNativeFlag ?: (llamaSourcePresent && hasNdkToolchain)
+val useNativeCoreCmake: Boolean =
+    enableNativeBuild && nativeCorePresent && (sdSourcePresent || llamaCoreSourcePresent || whisperSourcePresent) && hasNdkToolchain
+
+if (strictNativeBuild && (!enableNativeBuild || !useNativeCoreCmake || !sdSourcePresent)) {
+    throw GradleException(
+        "Strict native build gate failed: enableNativeBuild=$enableNativeBuild, " +
+            "nativeCorePresent=$nativeCorePresent, sdSourcePresent=$sdSourcePresent " +
+            "(requires CMakeLists.txt, src/, and ggml/CMakeLists.txt under ${sdDir}), " +
+            "hasNdkToolchain=$hasNdkToolchain. Run ./native-core/scripts/vendor_deps.sh first."
+    )
+}
+if (!useNativeCoreCmake) {
+    logger.warn(
+        "LocalVault WARNING: liblocalvault_core.so will NOT be compiled (NATIVE_CORE_ENABLED=false). " +
+            "enableNativeBuild=$enableNativeBuild, nativeCorePresent=$nativeCorePresent, " +
+            "sdSourcePresent=$sdSourcePresent (missing src/ or ggml/ in ${sdDir}), " +
+            "hasNdkToolchain=$hasNdkToolchain. Run ./native-core/scripts/vendor_deps.sh and build with -PstrictNativeBuild=true."
+    )
+}
 val enableVulkanBackend: Boolean =
     providers.gradleProperty("enableVulkan").orNull?.toBooleanStrictOrNull() ?: false
 val enableMultimodalBackend: Boolean =
@@ -66,16 +101,20 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    buildConfigField("boolean", "NATIVE_CORE_ENABLED", enableNativeBuild.toString())
-    buildConfigField("boolean", "NATIVE_LATEST_ENABLED", (enableNativeBuild && llamaLatestSourcePresent).toString())
+    buildConfigField("boolean", "NATIVE_CORE_ENABLED", useNativeCoreCmake.toString())
+    buildConfigField("boolean", "NATIVE_SD_ENABLED", (useNativeCoreCmake && sdSourcePresent).toString())
+    buildConfigField("boolean", "NATIVE_LATEST_ENABLED", (enableNativeBuild && !useNativeCoreCmake && llamaLatestSourcePresent).toString())
     buildConfigField("boolean", "NATIVE_LEGACY_ENABLED", "false")
-    buildConfigField("boolean", "NATIVE_MULTIMODAL_ENABLED", (enableNativeBuild && enableMultimodalBackend).toString())
+    buildConfigField("boolean", "NATIVE_MULTIMODAL_ENABLED", (useNativeCoreCmake && enableMultimodalBackend).toString())
     buildConfigField("boolean", "STRICT_ZERO_TELEMETRY", "true")
 
     if (enableNativeBuild) {
       ndk {
         abiFilters += nativeAbiList
       }
+    }
+
+    if (useNativeCoreCmake) {
       externalNativeBuild {
         cmake {
           cppFlags += listOf("-std=c++20", "-O3", "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections")
@@ -83,23 +122,28 @@ android {
               "-DCMAKE_BUILD_TYPE=Release",
               "-DANDROID_STL=c++_shared",
               "-DANDROID_PLATFORM=android-26",
-              "-DLOCALVAULT_ENABLE_MULTIMODAL=${if (enableMultimodalBackend) "ON" else "OFF"}",
+              "-DLOCALVAULT_ENABLE_SD=${if (sdSourcePresent) "ON" else "OFF"}",
+              "-DLOCALVAULT_ENABLE_LLAMA=${if (llamaCoreSourcePresent) "ON" else "OFF"}",
+              "-DLOCALVAULT_ENABLE_WHISPER=${if (whisperSourcePresent) "ON" else "OFF"}",
+              "-DLOCALVAULT_ENABLE_SHERPA=${if (sherpaPrebuiltPresent) "ON" else "OFF"}",
               "-DLOCALVAULT_ENABLE_VULKAN=${if (enableVulkanBackend) "ON" else "OFF"}",
+              "-DLOCALVAULT_ENABLE_KLEIDIAI=OFF",
           )
         }
       }
     }
   }
 
-  if (enableNativeBuild) {
-    ndkVersion = "27.2.12479018"
+  if (useNativeCoreCmake) {
     externalNativeBuild {
       cmake {
-        path = file("${projectDir}/src/main/cpp/CMakeLists.txt")
+        path = nativeCoreCmakeFile
         version = "3.22.1"
       }
     }
   }
+
+
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
@@ -215,6 +259,10 @@ dependencies {
   implementation(libs.onnxruntime.android)
   implementation(libs.tensorflow.lite)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.retrofit)
@@ -287,6 +335,7 @@ abstract class PublishApkTask : org.gradle.api.DefaultTask() {
 val publishDebugApkToReleaseFolder = tasks.register<PublishApkTask>("publishDebugApkToReleaseFolder") {
   group = "distribution"
   description = "Copies the latest debug APK into /APK_Release/LocalVault-v<version>.apk and updates SHA256SUMS.txt."
+  dependsOn("packageDebug")
   sourceApk.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   releaseDir.set(rootProject.layout.projectDirectory.dir("APK_Release"))
   targetApkName.set("LocalVault-v${appVersionName}.apk")
@@ -295,6 +344,7 @@ val publishDebugApkToReleaseFolder = tasks.register<PublishApkTask>("publishDebu
 val publishDistApkToReleaseFolder = tasks.register<PublishApkTask>("publishDistApkToReleaseFolder") {
   group = "distribution"
   description = "Copies the R8-optimized dist APK into /APK_Release/LocalVault-v<version>.apk and updates SHA256SUMS.txt."
+  mustRunAfter("packageDist")
   sourceApk.set(layout.buildDirectory.file("outputs/apk/dist/app-dist.apk"))
   releaseDir.set(rootProject.layout.projectDirectory.dir("APK_Release"))
   targetApkName.set("LocalVault-v${appVersionName}.apk")

@@ -250,7 +250,12 @@ object LlamaEngine {
 
     fun optimalThreads(): Int {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        return min(6, max(2, cores / 2))
+        return when {
+            cores <= 4 -> 2
+            cores <= 6 -> 4
+            cores <= 8 -> 6
+            else -> 8
+        }
     }
 
     fun optimalThreads(
@@ -717,26 +722,10 @@ object LlamaEngine {
     }
 
     /**
-     * Reads this app's OWN PID logcat buffer (zero extra Android permissions required) to surface
-     * the exact native `E/llama` failure line instead of a generic error message.
+     * Play-policy clean diagnostic hook: avoids spawning external `logcat` subprocesses.
+     * Native load failures are surfaced directly via Kotlin exception messages and `loadErrorTrace`.
      */
-    private fun captureRecentLlamaLogcatError(): String? = runCatching {
-        val pid = android.os.Process.myPid()
-        val proc = ProcessBuilder("logcat", "-d", "-t", "80", "--pid=$pid", "-s", "llama:W", "RNLlama:E", "*:S")
-            .redirectErrorStream(true)
-            .start()
-        val lines = proc.inputStream.bufferedReader().readLines()
-        proc.waitFor()
-        val relevant = lines.filter { line ->
-            ("invalid ggml type" in line) ||
-                ("failed to read tensor info" in line) ||
-                ("error loading model" in line) ||
-                ("unknown model architecture" in line) ||
-                ("failed to load model" in line) ||
-                ("out of memory" in line.lowercase())
-        }.filterNot { "invalid magic characters" in it }
-        relevant.takeLast(3).joinToString("\n").takeIf { it.isNotBlank() }
-    }.getOrNull()
+    private fun captureRecentLlamaLogcatError(): String? = null
 
     fun getActiveBackend(): String {
         if (!isLibraryLoaded) return "Unavailable"

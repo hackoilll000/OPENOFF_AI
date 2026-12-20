@@ -144,9 +144,8 @@ class GgufHeaderParserTest {
         assertEquals("mtp.layers.0.mlp.experts.down_proj", result.unsupportedTensorName)
         assertEquals(42, result.unsupportedGgmlType)
         assertTrue(result.hasMtpTensors)
-        assertNotNull(result.reason)
-        assertTrue(result.reason!!.contains("42"))
-        assertTrue(result.reason!!.contains("Q4_K_M"))
+        val reason = requireNotNull(result.reason)
+        assertTrue(reason.contains("42") && reason.contains("Q4_K_M"))
     }
 
     @Test

@@ -41,7 +41,7 @@ object FeedbackController {
     })
 
     private fun perform(view: View?, modernConstant: Int) {
-        if (!hapticsEnabled || view == null) return
+        if (!hapticsEnabled || !com.example.core.performance.UiPerformanceProfile.current.allowHaptics || view == null) return
         runCatching {
             val sysEnabled = Settings.System.getInt(
                 view.context.contentResolver,

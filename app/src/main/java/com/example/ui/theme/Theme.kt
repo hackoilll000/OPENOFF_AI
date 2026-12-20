@@ -194,6 +194,21 @@ object AppThemeEngine {
                 actionFg = if (isDark) Color(0xFF0F1124) else Color(0xFFFFFFFF),
                 accentTeal = if (isDark) Color(0xFF38BDF8) else AccentElectricSlate,
             )
+            AccentPreset.NORDIC_ICE -> base.copy(
+                actionBg = if (isDark) AccentNordicIceDark else AccentNordicIceLight,
+                actionFg = if (isDark) Color(0xFF082032) else Color(0xFFF5F1E8),
+                accentTeal = if (isDark) AccentNordicIceDark else AccentNordicIceLight,
+            )
+            AccentPreset.AMBER_SAND -> base.copy(
+                actionBg = if (isDark) AccentAmberSandDark else AccentAmberSandLight,
+                actionFg = if (isDark) Color(0xFF1A1205) else Color(0xFFFCFBF7),
+                accentTeal = if (isDark) AccentAmberSandDark else AccentAmberSandLight,
+            )
+            AccentPreset.CYBER_MINT -> base.copy(
+                actionBg = if (isDark) AccentCyberMintDark else AccentCyberMintLight,
+                actionFg = if (isDark) Color(0xFF042218) else Color(0xFFFCFBF7),
+                accentTeal = if (isDark) AccentCyberMintDark else AccentCyberMintLight,
+            )
         }
 
         // Apply optional Code Block Theme override
@@ -244,6 +259,15 @@ object AppThemeEngine {
             onError = palette.background,
             errorContainer = palette.blockedBg,
             onErrorContainer = palette.blockedFg,
+            inverseSurface = palette.sandSurface,
+            inverseOnSurface = palette.inkPrimary,
+            inversePrimary = palette.actionBg,
+            surfaceContainerLowest = palette.background,
+            surfaceContainerLow = palette.sandSurface,
+            surfaceContainer = palette.card,
+            surfaceContainerHigh = palette.sandPressed,
+            surfaceContainerHighest = palette.border,
+            scrim = Color(0x99000000),
         )
     } else {
         lightColorScheme(
@@ -271,6 +295,15 @@ object AppThemeEngine {
             onError = palette.card,
             errorContainer = palette.blockedBg,
             onErrorContainer = palette.blockedFg,
+            inverseSurface = GunmetalCreamCard,
+            inverseOnSurface = GunmetalCreamPrimary,
+            inversePrimary = GunmetalCreamPrimary,
+            surfaceContainerLowest = CreamyGunmetalCard,
+            surfaceContainerLow = CreamyGunmetalBg,
+            surfaceContainer = CreamyGunmetalSurface,
+            surfaceContainerHigh = CreamyGunmetalPressed,
+            surfaceContainerHighest = CreamyGunmetalBorder,
+            scrim = Color(0x66141619),
         )
     }
 
@@ -360,7 +393,23 @@ fun LocalVaultTheme(
     } else {
         basePalette
     }
-    val colorScheme = dynamicScheme ?: AppThemeEngine.toColorScheme(palette)
+    val colorScheme = if (dynamicScheme != null) {
+        dynamicScheme.copy(
+            background = palette.background,
+            onBackground = palette.inkPrimary,
+            surface = palette.card,
+            onSurface = palette.inkPrimary,
+            surfaceVariant = palette.sandSurface,
+            onSurfaceVariant = palette.slateSecondary,
+            inverseSurface = if (palette.isDark) palette.sandSurface else GunmetalCreamCard,
+            inverseOnSurface = if (palette.isDark) palette.inkPrimary else GunmetalCreamPrimary,
+            error = palette.blockedFg,
+            errorContainer = palette.blockedBg,
+            onErrorContainer = palette.blockedFg,
+        )
+    } else {
+        AppThemeEngine.toColorScheme(palette)
+    }
 
     val scaledTypography = AppThemeEngine.scaleTypography(
         base = LocalVaultTypography,

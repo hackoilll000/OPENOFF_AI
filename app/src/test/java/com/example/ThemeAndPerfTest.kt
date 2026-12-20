@@ -103,4 +103,51 @@ class ThemeAndPerfTest {
         assertNotNull(MarkdownAstCache.get("msg_70"))
         MarkdownAstCache.clear()
     }
+
+    @Test
+    fun optimizeMode_disablesAllAnimationsSoundHapticsAndBlur() {
+        val opt = UiPerformanceProfile.classify(
+            totalRamBytes = 12L * gib,
+            sdkInt = 35,
+            powerSaveOn = false,
+            reduceMotionOn = false,
+            graphicsMode = GraphicsMode.OPTIMIZE,
+        )
+        assertEquals(UiPerformanceTier.TIER_ULTRA_LITE, opt.tier)
+        assertTrue(opt.isUltraLite)
+        assertFalse(opt.allowAnimations)
+        assertFalse(opt.allowSprings)
+        assertFalse(opt.allowBlur)
+        assertFalse(opt.allowShimmer)
+        assertFalse(opt.allowSoundPreload)
+        assertFalse(opt.allowHaptics)
+        assertFalse(opt.allowTranslucentBars)
+        assertFalse(opt.allowLiveHud)
+        assertEquals(0, opt.transitionMs)
+    }
+
+    @Test
+    fun colorScheme_fixesWhitePopupContrastInDarkAndLightModes() {
+        val darkPalette = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.DARK), true)
+        val darkScheme = AppThemeEngine.toColorScheme(darkPalette)
+        // Must NEVER be default bright white inverseSurface on dark mode!
+        assertEquals(darkPalette.sandSurface, darkScheme.inverseSurface)
+        assertEquals(darkPalette.inkPrimary, darkScheme.inverseOnSurface)
+        assertEquals(Color(0xFFF5F1E8), darkScheme.inverseOnSurface)
+
+        val lightPalette = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.LIGHT), false)
+        val lightScheme = AppThemeEngine.toColorScheme(lightPalette)
+        assertEquals(Color(0xFF252930), lightScheme.inverseSurface)
+        assertEquals(Color(0xFFF5F1E8), lightScheme.inverseOnSurface)
+    }
+
+    @Test
+    fun newAccentPresets_resolveDistinctHighContrastColors() {
+        val nordic = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.DARK, accentPreset = AccentPreset.NORDIC_ICE), true)
+        val amber = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.DARK, accentPreset = AccentPreset.AMBER_SAND), true)
+        val mint = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.DARK, accentPreset = AccentPreset.CYBER_MINT), true)
+        assertEquals(Color(0xFF38BDF8), nordic.actionBg)
+        assertEquals(Color(0xFFF59E0B), amber.actionBg)
+        assertEquals(Color(0xFF34D399), mint.actionBg)
+    }
 }

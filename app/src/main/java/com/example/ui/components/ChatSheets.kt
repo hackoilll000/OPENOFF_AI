@@ -301,13 +301,24 @@ fun ChatHistorySheet(
         AlertDialog(
             onDismissRequest = { renamingSession = null },
             containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.slateSecondary,
             title = { Text("Rename Chat", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary) },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
-                    placeholder = { Text("Conversation title") },
+                    placeholder = { Text("Conversation title", color = colors.mutedCaption) },
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = colors.inkPrimary,
+                        unfocusedTextColor = colors.inkPrimary,
+                        focusedContainerColor = colors.sandSurface,
+                        unfocusedContainerColor = colors.sandSurface,
+                        focusedBorderColor = colors.actionBg,
+                        unfocusedBorderColor = colors.border,
+                        cursorColor = colors.actionBg,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },

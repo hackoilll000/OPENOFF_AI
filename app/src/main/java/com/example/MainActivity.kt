@@ -48,6 +48,8 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +66,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -356,11 +360,15 @@ private fun LocalVaultApp(
     val slotSnapshot by viewModel.slotSnapshot.collectAsStateWithLifecycle()
     val speechCaptureState by viewModel.speechCaptureState.collectAsStateWithLifecycle()
     val voiceErrorBanner by viewModel.voiceErrorBanner.collectAsStateWithLifecycle()
+    val studioState by viewModel.studioState.collectAsStateWithLifecycle()
     val pipelineState by viewModel.pipelineState.collectAsStateWithLifecycle()
     val pipelineLifecycleLog by viewModel.pipelineLifecycleLog.collectAsStateWithLifecycle()
     val mmapTelemetry by viewModel.mmapTelemetry.collectAsStateWithLifecycle()
     val preflightReports by viewModel.preflightReports.collectAsStateWithLifecycle()
     val preflightMissingCompanions by viewModel.preflightMissingCompanions.collectAsStateWithLifecycle()
+    val liveDetectorModelId by viewModel.liveDetectorModelId.collectAsStateWithLifecycle()
+    val liveDetectorStatus by viewModel.liveDetectorStatus.collectAsStateWithLifecycle()
+    val liveDetectorLoading by viewModel.liveDetectorLoading.collectAsStateWithLifecycle()
     val requestedTab by pendingNavTab.collectAsStateWithLifecycle()
 
     var pendingAttachTarget by remember { mutableStateOf<Pair<CompanionPreflightReport, CompanionRequirement>?>(null) }
@@ -428,7 +436,61 @@ private fun LocalVaultApp(
             Scaffold(
                 containerColor = colors.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                snackbarHost = {
+                    SnackbarHost(hostState = snackbarHostState) { data ->
+                        val msg = data.visuals.message
+                        val isError = remember(msg) {
+                            msg.contains("error", ignoreCase = true) ||
+                                msg.contains("failed", ignoreCase = true) ||
+                                msg.contains("cannot", ignoreCase = true) ||
+                                msg.contains("missing", ignoreCase = true) ||
+                                msg.contains("blocked", ignoreCase = true) ||
+                                msg.contains("not compiled", ignoreCase = true) ||
+                                msg.contains("corrupt", ignoreCase = true)
+                        }
+                        val bg = if (isError) colors.blockedBg else colors.card
+                        val borderCol = if (isError) colors.blockedFg.copy(alpha = 0.55f) else colors.border
+                        val fg = if (isError) (if (colors.isDark) colors.inkPrimary else colors.blockedFg) else colors.inkPrimary
+                        val iconTint = if (isError) colors.blockedFg else colors.accentTeal
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = bg,
+                            border = BorderStroke(1.dp, borderCol),
+                            shadowElevation = if (perf.isUltraLite) 0.dp else 6.dp,
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .fillMaxWidth()
+                                .testTag("app_snackbar"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isError) Icons.Rounded.WarningAmber else Icons.Rounded.Info,
+                                    contentDescription = if (isError) "Error" else "Notice",
+                                    tint = iconTint,
+                                )
+                                Spacer(modifier = Modifier.padding(horizontal = 5.dp))
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = fg,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                data.visuals.actionLabel?.let { actionLabel ->
+                                    TextButton(onClick = { data.performAction() }) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isError) colors.blockedFg else colors.actionBg,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 bottomBar = {
                     if (!useRail) {
                         Column {
@@ -450,19 +512,26 @@ private fun LocalVaultApp(
                                             }
                                         },
                                         icon = {
-                                            val iconScale by animateFloatAsState(
-                                                targetValue = if (selected && perf.allowSprings) 1.08f else 1f,
-                                                animationSpec = perf.floatPressSpec(),
-                                                label = "nav_icon_scale_${tab.name}",
-                                            )
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = stringResource(id = tab.labelRes),
-                                                modifier = Modifier.graphicsLayer {
-                                                    scaleX = iconScale
-                                                    scaleY = iconScale
-                                                },
-                                            )
+                                            if (perf.allowSprings) {
+                                                val iconScale by animateFloatAsState(
+                                                    targetValue = if (selected) 1.08f else 1f,
+                                                    animationSpec = perf.floatPressSpec(),
+                                                    label = "nav_icon_scale_${tab.name}",
+                                                )
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = stringResource(id = tab.labelRes),
+                                                    modifier = Modifier.graphicsLayer {
+                                                        scaleX = iconScale
+                                                        scaleY = iconScale
+                                                    },
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = stringResource(id = tab.labelRes),
+                                                )
+                                            }
                                         },
                                         label = { Text(stringResource(id = tab.labelRes), maxLines = 1) },
                                         colors = NavigationBarItemDefaults.colors(
@@ -521,24 +590,10 @@ private fun LocalVaultApp(
                         }
                     }
 
-                    AnimatedContent(
-                        targetState = currentTab,
-                        transitionSpec = {
-                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            val dur = perf.transitionMs
-                            if (perf.allowSprings) {
-                                (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(tween(dur, easing = FastOutSlowInEasing)) { dir * (it / 12) }) togetherWith
-                                    (fadeOut(tween(dur / 2 + 20, easing = FastOutSlowInEasing)) +
-                                        slideOutHorizontally(tween(dur / 2 + 40, easing = FastOutSlowInEasing)) { -dir * (it / 12) })
-                            } else {
-                                fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                            }
-                        },
-                        modifier = Modifier.weight(1f).fillMaxSize(),
-                        label = "tab_transition",
-                    ) { tab ->
-                        when (tab) {
+                    val tabStateHolder = rememberSaveableStateHolder()
+                    val renderTab: @Composable (LocalVaultTab) -> Unit = { tab ->
+                        tabStateHolder.SaveableStateProvider(key = tab.name) {
+                            when (tab) {
                             LocalVaultTab.CHAT -> ChatScreen(
                                 messages = messages,
                                 sessions = sessions,
@@ -605,8 +660,11 @@ private fun LocalVaultApp(
                                 pipelineState = pipelineState,
                                 pipelineLifecycleLog = pipelineLifecycleLog,
                                 executionPolicy = settings.executionMemoryPolicy,
+                                studioState = studioState,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
                                 onGenerate = viewModel::requestStudioGeneration,
+                                onCancelGeneration = viewModel::cancelStudioGeneration,
+                                onDismissError = viewModel::dismissStudioError,
                                 onDownloadPreset = viewModel::downloadRecommendedPreset,
                                 onPauseDownload = viewModel::pauseDownload,
                                 onRetryDownload = viewModel::retryDownload,
@@ -624,6 +682,11 @@ private fun LocalVaultApp(
                                 onAddPipelineStep = viewModel::addPipelineStep,
                                 onAssignModelToPipelineStep = viewModel::assignModelToPipelineStep,
                                 onRunPipeline = viewModel::runPipeline,
+                                liveDetectorModelId = liveDetectorModelId,
+                                liveDetectorStatus = liveDetectorStatus,
+                                liveDetectorLoading = liveDetectorLoading,
+                                onSelectLiveDetectorModel = viewModel::loadLiveDetectorModel,
+                                onAnalyzeLiveFrame = viewModel::analyzeLiveCameraFrame,
                             )
 
                             LocalVaultTab.HUB -> HubScreen(
@@ -710,7 +773,31 @@ private fun LocalVaultApp(
                                 onUnloadSlotModel = viewModel::unloadSlot,
                                 onToggleUseSystemDefaultTts = viewModel::setUseSystemDefaultTts,
                                 onToggleUseSystemDefaultStt = viewModel::setUseSystemDefaultStt,
+                                onOptimizeAppNow = viewModel::optimizeAppNow,
                             )
+                            }
+                        }
+                    }
+                    if (!perf.allowAnimations || perf.transitionMs == 0) {
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            renderTab(currentTab)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = currentTab,
+                            transitionSpec = {
+                                val dur = perf.transitionMs
+                                if (perf.allowSprings) {
+                                    fadeIn(tween(dur, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween((dur * 0.65f).toInt().coerceAtLeast(60), easing = FastOutSlowInEasing))
+                                } else {
+                                    fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                                }
+                            },
+                            modifier = Modifier.weight(1f).fillMaxSize(),
+                            label = "tab_transition",
+                        ) { tab ->
+                            renderTab(tab)
                         }
                     }
                 }
@@ -720,8 +807,8 @@ private fun LocalVaultApp(
         // Concise 3-step skippable onboarding (first launch or Replay from Monitor)
         AnimatedVisibility(
             visible = !settings.onboardingDone || forceReplayTutorial,
-            enter = fadeIn(tween(perf.transitionMs)),
-            exit = fadeOut(tween(perf.transitionMs)),
+            enter = if (perf.allowAnimations) fadeIn(tween(perf.transitionMs)) else androidx.compose.animation.EnterTransition.None,
+            exit = if (perf.allowAnimations) fadeOut(tween(perf.transitionMs)) else androidx.compose.animation.ExitTransition.None,
         ) {
             InteractiveTutorialOverlay(
                 profile = profile,

@@ -16,10 +16,14 @@ import com.example.domain.model.MultiModelMemoryDecision
 import com.example.domain.model.MultiModelSlotSnapshot
 import com.example.domain.model.SecondaryLoadAction
 import com.example.domain.model.SlotRuntimeState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -49,11 +53,13 @@ class MultiModalEngineHub(context: Context? = null) {
     private val _slotSnapshot = MutableStateFlow(MultiModelSlotSnapshot())
     val slotSnapshot: StateFlow<MultiModelSlotSnapshot> = _slotSnapshot.asStateFlow()
 
+    private val trimScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
         MemoryPolicyManager.registerTrimListener { level ->
-            // On TRIM_MEMORY_RUNNING_LOW / COMPLETE (>= 10), release non-primary caches safely.
+            // On TRIM_MEMORY_RUNNING_LOW / COMPLETE (>= 10), release non-primary caches off the Main thread.
             if (level >= 10) {
-                kotlinx.coroutines.runBlocking {
+                trimScope.launch {
                     unloadNonPrimaryEngines("System memory trim level=$level")
                 }
             }

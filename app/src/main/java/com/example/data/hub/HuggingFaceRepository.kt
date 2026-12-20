@@ -69,10 +69,10 @@ class HuggingFaceRepository(
     private val repoBundleCache = java.util.concurrent.ConcurrentHashMap<String, List<HubModelFile>>()
     private val whitelistInterceptor = NetworkWhitelistInterceptor()
 
-    private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
     private val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 32
-        maxRequestsPerHost = 12
+        maxRequests = 48
+        maxRequestsPerHost = 16
     }
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -180,6 +180,7 @@ class HuggingFaceRepository(
                 val lower = entry.path.lowercase(Locale.US)
                 PRIMARY_WEIGHT_EXTENSIONS.any { lower.endsWith(it) } ||
                     COMPANION_EXTENSIONS.any { lower.endsWith(it) } ||
+                    lower.endsWith("voices.bin") ||
                     lower.contains("espeak-ng-data/")
             }.map { entry ->
                 val fileName = entry.path.substringAfterLast('/')
@@ -221,6 +222,20 @@ class HuggingFaceRepository(
                 }.thenBy { if (it.sizeBytes > 0L) it.sizeBytes else Long.MAX_VALUE },
             )
         }
+    }
+
+    suspend fun listCompanionFilesFor(
+        repoId: String,
+        primaryFile: HubModelFile,
+        bundleDirName: String,
+    ): List<HubModelFile> = withContext(Dispatchers.IO) {
+        val repoFiles = listRepoBundleFiles(repoId).getOrNull().orEmpty()
+        if (repoFiles.isEmpty()) return@withContext emptyList()
+        com.example.core.engines.CompanionDependencyManager.planBundleCompanions(
+            primaryFile = primaryFile,
+            repoBundleFiles = repoFiles,
+            bundleDirName = bundleDirName,
+        )
     }
 
     /**
@@ -283,6 +298,13 @@ class HuggingFaceRepository(
             ".tiktoken",
             ".spiece",
             ".merges",
+            ".pt",
+            ".npz",
+            ".npy",
+            ".yaml",
+            ".yml",
+            ".fst",
+            ".lexicon",
         )
 
         /**

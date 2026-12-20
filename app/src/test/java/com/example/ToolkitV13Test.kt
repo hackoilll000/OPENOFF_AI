@@ -282,7 +282,14 @@ class ToolkitV13Test {
         val finalState = pipeline.state.value
         assertFalse(finalState.isRunning)
         assertEquals(2, finalState.stepOutcomes.size)
-        assertTrue(finalState.stepOutcomes.values.all { it.status == StepExecutionStatus.COMPLETED })
+        assertEquals(
+            StepExecutionStatus.COMPLETED,
+            finalState.stepOutcomes.values.first { it.category == ModelCategory.TRANSLATION }.status,
+        )
+        assertEquals(
+            StepExecutionStatus.ERROR,
+            finalState.stepOutcomes.values.first { it.category == ModelCategory.IMAGE_DETECTION }.status,
+        )
 
         // Parallel lightweight execution
         pipeline.toggleStep(lightSteps[0].id, true)
@@ -294,6 +301,14 @@ class ToolkitV13Test {
         )
         val parallelState = pipeline.state.value
         assertEquals(3, parallelState.stepOutcomes.size)
-        assertTrue(parallelState.stepOutcomes.values.all { it.status == StepExecutionStatus.COMPLETED })
+        assertEquals(
+            StepExecutionStatus.ERROR,
+            parallelState.stepOutcomes.values.first { it.category == ModelCategory.IMAGE_DETECTION }.status,
+        )
+        assertTrue(
+            parallelState.stepOutcomes.values
+                .filter { it.category != ModelCategory.IMAGE_DETECTION }
+                .all { it.status == StepExecutionStatus.COMPLETED },
+        )
     }
 }

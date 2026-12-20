@@ -127,6 +127,7 @@ fun SettingsMonitorScreen(
     onUnloadSlotModel: (ModelSlot) -> Unit = {},
     onToggleUseSystemDefaultTts: (Boolean) -> Unit = {},
     onToggleUseSystemDefaultStt: (Boolean) -> Unit = {},
+    onOptimizeAppNow: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -277,6 +278,12 @@ fun SettingsMonitorScreen(
                     ) {
                         AccentPreset.entries.forEach { preset ->
                             val selected = appearance.accentPreset == preset
+                            val swatchColor = remember(preset, colors.isDark) {
+                                com.example.ui.theme.AppThemeEngine.resolvePalette(
+                                    appearance.copy(accentPreset = preset),
+                                    systemDark = colors.isDark,
+                                ).actionBg
+                            }
                             Surface(
                                 onClick = {
                                     FeedbackController.onToggle(view)
@@ -285,22 +292,40 @@ fun SettingsMonitorScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (selected) colors.actionBg else colors.sandSurface,
                                 border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.height(48.dp).testTag("accent_preset_${preset.name.lowercase()}"),
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .background(
+                                                color = if (selected) colors.actionFg else swatchColor,
+                                                shape = androidx.compose.foundation.shape.CircleShape,
+                                            ),
+                                    )
                                     Text(
                                         text = preset.label,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Graphics Mode (Anti-Lag)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Text("Animation & Effects Mode", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                    Text(
+                        text = perf.tier.summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedCaption,
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GraphicsMode.entries.forEach { gm ->
                             val selected = appearance.graphicsMode == gm
                             Surface(
@@ -311,18 +336,28 @@ fun SettingsMonitorScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) colors.actionBg else colors.sandSurface,
                                 border = BorderStroke(1.dp, if (selected) colors.actionBg else colors.border),
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("graphics_mode_${gm.name.lowercase()}"),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
                                     Text(
                                         text = gm.label,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    GunmetalOutlinedButton(
+                        text = if (perf.isUltraLite) "Zero-FX Optimize Active" else "One-Tap Optimize (No Anim / Sound / Vibe)",
+                        onClick = onOptimizeAppNow,
+                        modifier = Modifier.fillMaxWidth().testTag("optimize_app_now_btn"),
+                    )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text("Message Style", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
                     Spacer(modifier = Modifier.height(6.dp))

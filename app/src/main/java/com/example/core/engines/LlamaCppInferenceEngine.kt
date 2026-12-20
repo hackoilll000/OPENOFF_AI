@@ -7,6 +7,7 @@ import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.EngineType
 import com.example.domain.model.ModalityData
 import com.example.domain.model.ModelCategory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,16 +123,14 @@ class LlamaCppInferenceEngine : InferenceEngine {
                     output = ModalityData.FloatArray(
                         values = vector,
                         shape = intArrayOf(1, vector.size),
-                        label = "Embedding (${vector.size}-d)",
+                        label = if (nativeVec != null) "Embedding (${vector.size}-d)" else "Hash Fallback (${vector.size}-d)",
                     ),
                     durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                     engineUsed = engineType,
                     telemetryNote = if (nativeVec != null) {
                         "Native llama.cpp embedding (${vector.size}-d)"
-                    } else if (isLoaded()) {
-                        "llama.cpp embedding pass (${vector.size}-d)"
                     } else {
-                        "Normalized semantic embedding"
+                        "Fallback hash-vector embedding (native embedding API unavailable)"
                     },
                 )
             }
@@ -182,7 +181,12 @@ class LlamaCppInferenceEngine : InferenceEngine {
                     }
                 },
             )
-            val result = done.await()
+            val result = try {
+                done.await()
+            } catch (ce: CancellationException) {
+                runCatching { LlamaEngine.stopGeneration() }
+                throw ce
+            }
             result.fold(
                 onSuccess = { text ->
                     EngineInferResult.Success(
@@ -196,6 +200,8 @@ class LlamaCppInferenceEngine : InferenceEngine {
                     EngineInferResult.Failure(err.message ?: "llama.cpp inference failed")
                 },
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (oom: OutOfMemoryError) {
             runCatching { LlamaEngine.unload() }
             currentModelId = null

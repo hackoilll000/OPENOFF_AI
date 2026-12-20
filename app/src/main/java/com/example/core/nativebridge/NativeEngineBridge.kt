@@ -167,6 +167,81 @@ object NativeEngineBridge {
         )
     }
 
+    fun loadImageModel(
+        modelPath: String,
+        nThreads: Int,
+        useMmap: Boolean,
+        usableBudgetBytes: Long,
+    ): Int {
+        if (!loaded) return STATUS_NOT_COMPILED
+        return nativeLoadImageModel(modelPath, nThreads, useMmap, usableBudgetBytes)
+    }
+
+    fun generateImage(
+        prompt: String,
+        negativePrompt: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        cfgScale: Float,
+        seed: Long,
+        vaeTiling: Boolean,
+        clipOnCpu: Boolean,
+        outputPath: String,
+        callback: ProgressCallback,
+    ): Int {
+        if (!loaded) return STATUS_NOT_COMPILED
+        return nativeGenerateImage(
+            prompt,
+            negativePrompt,
+            width,
+            height,
+            steps,
+            cfgScale,
+            seed,
+            vaeTiling,
+            clipOnCpu,
+            outputPath,
+            callback,
+        )
+    }
+
+    fun loadVideoModel(
+        modelPath: String,
+        nThreads: Int,
+        useMmap: Boolean,
+        usableBudgetBytes: Long,
+        deviceTier: Int,
+    ): Int {
+        if (!loaded) return STATUS_NOT_COMPILED
+        return nativeLoadVideoModel(modelPath, nThreads, useMmap, usableBudgetBytes, deviceTier)
+    }
+
+    fun generateVideo(
+        prompt: String,
+        inputImagePath: String,
+        width: Int,
+        height: Int,
+        frameCount: Int,
+        fps: Int,
+        deviceTier: Int,
+        outputPath: String,
+        callback: ProgressCallback,
+    ): Int {
+        if (!loaded) return STATUS_NOT_COMPILED
+        return nativeGenerateVideo(
+            prompt,
+            inputImagePath,
+            width,
+            height,
+            frameCount,
+            fps,
+            deviceTier,
+            outputPath,
+            callback,
+        )
+    }
+
     fun cancelActive() {
         if (loaded) runCatching { nativeCancelActive() }
     }
@@ -204,6 +279,47 @@ object NativeEngineBridge {
         repeatPenalty: Float,
         maxTokens: Int,
         callback: TokenCallback,
+    ): Int
+
+    private external fun nativeLoadImageModel(
+        modelPath: String,
+        nThreads: Int,
+        useMmap: Boolean,
+        usableBudgetBytes: Long,
+    ): Int
+
+    private external fun nativeGenerateImage(
+        prompt: String,
+        negativePrompt: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        cfgScale: Float,
+        seed: Long,
+        vaeTiling: Boolean,
+        clipOnCpu: Boolean,
+        outputPath: String,
+        callback: ProgressCallback,
+    ): Int
+
+    private external fun nativeLoadVideoModel(
+        modelPath: String,
+        nThreads: Int,
+        useMmap: Boolean,
+        usableBudgetBytes: Long,
+        deviceTier: Int,
+    ): Int
+
+    private external fun nativeGenerateVideo(
+        prompt: String,
+        inputImagePath: String,
+        width: Int,
+        height: Int,
+        frameCount: Int,
+        fps: Int,
+        deviceTier: Int,
+        outputPath: String,
+        callback: ProgressCallback,
     ): Int
 
     private external fun nativeBenchmarkTextModel(prefillTokens: Int, decodeTokens: Int): DoubleArray?
