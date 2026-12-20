@@ -7,10 +7,12 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -43,6 +45,7 @@ namespace localvault::LV_NS {
 
 constexpr uint32_t GGUF_MAGIC_LE = 0x46554747U; // "GGUF"
 constexpr size_t MAX_ERROR_LOG_BYTES = 8192;
+constexpr size_t LOG_RING_CAPACITY = 64;
 
 constexpr jint STATUS_OK = 0;
 constexpr jint STATUS_INVALID_ARG = -2;
@@ -56,6 +59,7 @@ constexpr jint STATUS_UNSUPPORTED_MODEL = -8;
 std::mutex g_engine_mutex;
 std::mutex g_log_mutex;
 std::string g_last_native_error;
+std::deque<std::string> g_log_ring_buffer;
 
 llama_model* g_model = nullptr;
 llama_context* g_ctx = nullptr;
@@ -79,6 +83,20 @@ std::atomic<double> g_last_ttft_ms{0.0};
 std::atomic<double> g_last_decode_tps{0.0};
 std::atomic<int32_t> g_last_token_count{0};
 
+void append_ring_line_locked(const char* level_tag, const char* text) {
+    if (!text || !text[0]) return;
+    std::string line(text);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
+    }
+    if (line.empty()) return;
+    std::string tagged = std::string("[") + level_tag + "] " + line;
+    g_log_ring_buffer.push_back(std::move(tagged));
+    while (g_log_ring_buffer.size() > LOG_RING_CAPACITY) {
+        g_log_ring_buffer.pop_front();
+    }
+}
+
 void clear_native_error_log() {
     std::lock_guard<std::mutex> lk(g_log_mutex);
     g_last_native_error.clear();
@@ -87,6 +105,7 @@ void clear_native_error_log() {
 void append_native_error_line(const char* text) {
     if (!text || !text[0]) return;
     std::lock_guard<std::mutex> lk(g_log_mutex);
+    append_ring_line_locked("ERR", text);
     if (!g_last_native_error.empty() && g_last_native_error.back() != '\n') {
         g_last_native_error.push_back('\n');
     }
@@ -101,14 +120,28 @@ std::string get_native_error_log() {
     return g_last_native_error;
 }
 
+std::string get_ring_buffer_dump() {
+    std::lock_guard<std::mutex> lk(g_log_mutex);
+    std::ostringstream oss;
+    for (const auto& entry : g_log_ring_buffer) {
+        oss << entry << '\n';
+    }
+    return oss.str();
+}
+
 void native_llama_log_callback(ggml_log_level level, const char* text, void* /* user_data */) {
     if (!text || !text[0]) return;
     if (level == GGML_LOG_LEVEL_ERROR) {
+        __android_log_print(ANDROID_LOG_ERROR, "llama", "%s", text);
         __android_log_print(ANDROID_LOG_ERROR, LV_LOG_TAG, "%s", text);
         append_native_error_line(text);
     } else if (level == GGML_LOG_LEVEL_WARN) {
+        __android_log_print(ANDROID_LOG_WARN, "llama", "%s", text);
         __android_log_print(ANDROID_LOG_WARN, LV_LOG_TAG, "%s", text);
-        // Capture high-signal warnings so the UI diagnostic modal shows exact root causes.
+        {
+            std::lock_guard<std::mutex> lk(g_log_mutex);
+            append_ring_line_locked("WARN", text);
+        }
         if (std::strstr(text, "failed") ||
             std::strstr(text, "invalid") ||
             std::strstr(text, "error") ||
@@ -119,6 +152,18 @@ void native_llama_log_callback(ggml_log_level level, const char* text, void* /* 
             std::strstr(text, "mmproj") ||
             std::strstr(text, "clip")) {
             append_native_error_line(text);
+        }
+    } else if (level == GGML_LOG_LEVEL_INFO) {
+        if (std::strstr(text, "llama_model_load") ||
+            std::strstr(text, "llm_load_tensors") ||
+            std::strstr(text, "arch") ||
+            std::strstr(text, "n_ctx") ||
+            std::strstr(text, "mmap") ||
+            std::strstr(text, "vulkan") ||
+            std::strstr(text, "memory")) {
+            __android_log_print(ANDROID_LOG_INFO, LV_LOG_TAG, "%s", text);
+            std::lock_guard<std::mutex> lk(g_log_mutex);
+            append_ring_line_locked("INFO", text);
         }
     }
 }
@@ -502,6 +547,7 @@ bool try_load_model_and_context(
     bool use_mmap,
     int32_t n_gpu_layers,
     uint32_t effective_ctx,
+    uint32_t effective_batch,
     int32_t effective_threads,
     bool is_embedding
 ) {
@@ -510,8 +556,8 @@ bool try_load_model_and_context(
     mparams.use_mlock = false;
     mparams.n_gpu_layers = n_gpu_layers;
 
-    LOGI("[%s] Loading GGUF: %s (mmap=%d, ctx=%u, gpu_layers=%d, embed=%d)",
-         LV_ENGINE_LABEL, path.c_str(), use_mmap ? 1 : 0, effective_ctx, n_gpu_layers, is_embedding ? 1 : 0);
+    LOGI("[%s] Loading GGUF: %s (mmap=%d, ctx=%u, batch=%u, gpu_layers=%d, threads=%d, embed=%d)",
+         LV_ENGINE_LABEL, path.c_str(), use_mmap ? 1 : 0, effective_ctx, effective_batch, n_gpu_layers, effective_threads, is_embedding ? 1 : 0);
     g_model = compat_load_model(path.c_str(), mparams);
     if (!g_model) {
         LOGW("[%s] Model load failed (mmap=%d, gpu_layers=%d)", LV_ENGINE_LABEL, use_mmap ? 1 : 0, n_gpu_layers);
@@ -519,6 +565,7 @@ bool try_load_model_and_context(
     }
 
     // Defensive check: never keep a standalone CLIP projector inside g_model.
+    // All real LLM architectures (lfm3, lfm2, llama, qwen2/3, gemma2/3, phi3/4, deepseek, etc.) pass cleanly.
     const std::string arch_lower = to_lower_copy(read_model_meta_string(g_model, "general.architecture"));
     if (arch_lower == "clip" || arch_lower == "mmproj") {
         append_native_error_line("Standalone vision projector (general.architecture='clip') must be paired with a base VLM model instead of loaded directly.");
@@ -528,7 +575,7 @@ bool try_load_model_and_context(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = effective_ctx;
-    cparams.n_batch = std::min(256u, effective_ctx);
+    cparams.n_batch = std::max(64u, std::min(effective_batch, effective_ctx));
     cparams.n_threads = effective_threads;
     cparams.n_threads_batch = effective_threads;
     cparams.embeddings = is_embedding;
@@ -559,6 +606,12 @@ jint init_model_internal(
     if (path.empty()) return STATUS_INVALID_ARG;
 
     clear_native_error_log();
+    struct stat st{};
+    if (stat(path.c_str(), &st) != 0 || st.st_size < 24) {
+        append_native_error_line("Model file is missing or truncated (< 24 bytes).");
+        return STATUS_FILE_NOT_FOUND;
+    }
+
     uint32_t gguf_version = 0;
     uint64_t tensor_count = 0;
     if (!read_gguf_magic_and_version(path, gguf_version, tensor_count)) {
@@ -570,6 +623,15 @@ jint init_model_internal(
         oss << "Unsupported GGUF header version " << gguf_version << " (expected v2 or v3).";
         append_native_error_line(oss.str().c_str());
         return STATUS_UNSUPPORTED_MODEL;
+    }
+
+    if (!mmproj_path.empty()) {
+        uint32_t m_ver = 0;
+        uint64_t m_tc = 0;
+        if (!read_gguf_magic_and_version(mmproj_path, m_ver, m_tc)) {
+            append_native_error_line("Paired vision projector (mmproj) is unreadable or fails GGUF magic header validation.");
+            return STATUS_FILE_NOT_FOUND;
+        }
     }
 
     std::lock_guard<std::mutex> lock(g_engine_mutex);
@@ -611,11 +673,11 @@ jint init_model_internal(
 
 #if defined(LOCALVAULT_HAS_VULKAN)
     if (want_vulkan) {
-        if (try_load_model_and_context(path, prefer_mmap, 99, effective_ctx, effective_threads, embed_mode)) {
+        if (try_load_model_and_context(path, prefer_mmap, 99, effective_ctx, 256u, effective_threads, embed_mode)) {
             chosen_backend = std::string(LV_ENGINE_LABEL) + (prefer_mmap ? " Vulkan" : " Vulkan (no-mmap)");
         } else if (prefer_mmap) {
-            const uint32_t fallback_ctx = std::min(effective_ctx, 2048u);
-            if (try_load_model_and_context(path, false, 99, fallback_ctx, effective_threads, embed_mode)) {
+            const uint32_t fallback_ctx = std::min(effective_ctx, 1024u);
+            if (try_load_model_and_context(path, false, 99, fallback_ctx, 256u, effective_threads, embed_mode)) {
                 effective_ctx = fallback_ctx;
                 chosen_backend = std::string(LV_ENGINE_LABEL) + " Vulkan (no-mmap fallback)";
             }
@@ -623,24 +685,33 @@ jint init_model_internal(
     }
 #endif
 
+    // Tier 1: Requested CPU config
     if (!g_model || !g_ctx) {
-        if (try_load_model_and_context(path, prefer_mmap, 0, effective_ctx, effective_threads, embed_mode)) {
+        if (try_load_model_and_context(path, prefer_mmap, 0, effective_ctx, 256u, effective_threads, embed_mode)) {
             if (!prefer_mmap) chosen_backend = std::string(LV_ENGINE_LABEL) + (embed_mode ? " CPU Embed (no-mmap)" : " CPU (no-mmap)");
-        } else if (prefer_mmap) {
-            const uint32_t fallback_ctx = std::min(effective_ctx, 2048u);
-            LOGW("[%s] Retrying with use_mmap=false and n_ctx=%u", LV_ENGINE_LABEL, fallback_ctx);
-            if (try_load_model_and_context(path, false, 0, fallback_ctx, effective_threads, embed_mode)) {
-                effective_ctx = fallback_ctx;
-                chosen_backend = std::string(LV_ENGINE_LABEL) + (want_vulkan ? " CPU [Vulkan→no-mmap]" : " CPU (no-mmap fallback)");
-            } else {
-                if (get_native_error_log().empty()) {
-                    append_native_error_line("llama_model_load_from_file returned null for both mmap and no-mmap attempts.");
-                }
-                return STATUS_LOAD_FAILED;
-            }
+        }
+    }
+
+    // Tier 2: CPU no-mmap <= 1024 ctx
+    if (!g_model || !g_ctx) {
+        const uint32_t safe_ctx = std::min(effective_ctx, 1024u);
+        LOGW("[%s] Tier-2 fallback: use_mmap=false, n_ctx=%u, n_batch=256", LV_ENGINE_LABEL, safe_ctx);
+        if (try_load_model_and_context(path, false, 0, safe_ctx, 256u, effective_threads, embed_mode)) {
+            effective_ctx = safe_ctx;
+            chosen_backend = std::string(LV_ENGINE_LABEL) + (want_vulkan ? " CPU [Vulkan→no-mmap]" : " CPU (no-mmap/1024)");
+        }
+    }
+
+    // Tier 3: Ultra-safe minimal CPU config for tight RAM / fragmented heaps
+    if (!g_model || !g_ctx) {
+        const int32_t min_threads = std::min(2, effective_threads);
+        LOGW("[%s] Tier-3 ultra-safe CPU fallback: use_mmap=false, n_ctx=512, n_batch=128, threads=%d", LV_ENGINE_LABEL, min_threads);
+        if (try_load_model_and_context(path, false, 0, 512u, 128u, min_threads, embed_mode)) {
+            effective_ctx = 512u;
+            chosen_backend = std::string(LV_ENGINE_LABEL) + " CPU (Safe-512)";
         } else {
             if (get_native_error_log().empty()) {
-                append_native_error_line("llama_model_load_from_file returned null.");
+                append_native_error_line("llama_model_load_from_file returned null after Tier-1, Tier-2 (no-mmap/1024), and Tier-3 (Safe-512) CPU attempts.");
             }
             return STATUS_LOAD_FAILED;
         }
@@ -740,6 +811,26 @@ LV_JNI_FN(nativeHasVisionProjectorLoaded)(JNIEnv*, jobject) {
 JNIEXPORT jstring JNICALL
 LV_JNI_FN(nativeGetLastError)(JNIEnv* env, jobject) {
     return localvault::LV_NS::utf8_to_jstring_safe(env, localvault::LV_NS::get_native_error_log());
+}
+
+JNIEXPORT jstring JNICALL
+LV_JNI_FN(nativeGetLogRingBuffer)(JNIEnv* env, jobject) {
+    return localvault::LV_NS::utf8_to_jstring_safe(env, localvault::LV_NS::get_ring_buffer_dump());
+}
+
+JNIEXPORT jstring JNICALL
+LV_JNI_FN(nativeHealthCheck)(JNIEnv* env, jobject) {
+    using namespace localvault::LV_NS;
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    std::ostringstream oss;
+    oss << "engine=" << LV_ENGINE_LABEL
+        << " loaded=" << ((g_model && g_ctx) ? "true" : "false")
+        << " arch=" << (g_model_arch.empty() ? "none" : g_model_arch)
+        << " ctx=" << g_active_ctx
+        << " backend=" << g_active_backend
+        << " embed=" << (g_is_embedding_mode ? "true" : "false")
+        << " vision=" << (g_has_vision_projector ? "true" : "false");
+    return utf8_to_jstring_safe(env, oss.str());
 }
 
 JNIEXPORT jstring JNICALL

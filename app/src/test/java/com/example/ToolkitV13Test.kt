@@ -6,6 +6,7 @@ import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.pipeline.PipelineExecutionMode
 import com.example.core.pipeline.PipelineManager
 import com.example.core.pipeline.PipelinePreset
+import com.example.core.pipeline.PipelineStep
 import com.example.core.pipeline.StepExecutionStatus
 import com.example.data.hub.GgufHeaderParser
 import com.example.data.hub.ModelMetadataParser
@@ -245,10 +246,32 @@ class ToolkitV13Test {
         pipeline.applyPreset(PipelinePreset.PARALLEL_LIGHTWEIGHT_ANALYSIS, installedModels = emptyList())
         pipeline.setExecutionMode(PipelineExecutionMode.SEQUENTIAL)
 
-        // Disable one step dynamically to verify active graph adapts cleanly
-        val steps = pipeline.state.value.steps
-        assertEquals(3, steps.size)
-        pipeline.toggleStep(steps[0].id, false)
+        // Strict TTS isolation: TEXT_TO_SPEECH fails loudly when no offline .onnx model is loaded
+        val presetSteps = pipeline.state.value.steps
+        assertEquals(3, presetSteps.size)
+        pipeline.toggleStep(presetSteps[0].id, false)
+        pipeline.runPipeline(
+            initialInput = ModalityData.Text("Local AI toolkit test sentence."),
+            installedModels = emptyList(),
+            profile = profile,
+        )
+        val isolatedState = pipeline.state.value
+        assertFalse(isolatedState.isRunning)
+        assertEquals(2, isolatedState.stepOutcomes.size)
+        assertEquals(
+            StepExecutionStatus.ERROR,
+            isolatedState.stepOutcomes[presetSteps[2].id]?.status,
+        )
+
+        // Configure 3 lightweight steps that do not require unbundled Piper .onnx weights
+        val lightSteps = listOf(
+            PipelineStep(category = ModelCategory.TEXT_EMBEDDINGS),
+            PipelineStep(category = ModelCategory.TRANSLATION),
+            PipelineStep(category = ModelCategory.IMAGE_DETECTION),
+        )
+        pipeline.setSteps(lightSteps)
+        pipeline.setExecutionMode(PipelineExecutionMode.SEQUENTIAL)
+        pipeline.toggleStep(lightSteps[0].id, false)
 
         pipeline.runPipeline(
             initialInput = ModalityData.Text("Local AI toolkit test sentence."),
@@ -262,7 +285,7 @@ class ToolkitV13Test {
         assertTrue(finalState.stepOutcomes.values.all { it.status == StepExecutionStatus.COMPLETED })
 
         // Parallel lightweight execution
-        pipeline.toggleStep(steps[0].id, true)
+        pipeline.toggleStep(lightSteps[0].id, true)
         pipeline.setExecutionMode(PipelineExecutionMode.PARALLEL_LIGHTWEIGHT)
         pipeline.runPipeline(
             initialInput = ModalityData.Text("Parallel inference check."),

@@ -33,6 +33,7 @@ object VaultNetworkLock {
         return isPrimaryHfHost(h) ||
             h.endsWith(".cloudfront.net") ||
             h.endsWith(".amazonaws.com") ||
+            h.endsWith(".r2.cloudflarestorage.com") ||
             h == "storage.googleapis.com" ||
             h.endsWith(".storage.googleapis.com")
     }

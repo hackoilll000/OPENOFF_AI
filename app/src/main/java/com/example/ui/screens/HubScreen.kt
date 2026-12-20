@@ -164,19 +164,7 @@ fun HubScreen(
         onDownloadPreset(preset)
     }
 
-    val categories = remember {
-        listOf(
-            ModelCategory.DEFAULT,
-            ModelCategory.LLM,
-            ModelCategory.CODE,
-            ModelCategory.UNCENSORED,
-            ModelCategory.VISION,
-            ModelCategory.IMAGE,
-            ModelCategory.VIDEO,
-            ModelCategory.AUDIO,
-            ModelCategory.TTS,
-        )
-    }
+    val categories = remember { ModelCategory.entries }
     val activeCategory = remember(hubState.selectedCategory) {
         ModelCategory.fromHubKey(hubState.selectedCategory)
     }
@@ -319,7 +307,7 @@ fun HubScreen(
                             }
                             Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
                                 Text(
-                                    text = "All 8 Types",
+                                    text = "All ${showcase.size} Types",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.actionFg,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),

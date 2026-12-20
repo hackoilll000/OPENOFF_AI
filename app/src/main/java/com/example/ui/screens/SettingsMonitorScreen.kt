@@ -125,6 +125,8 @@ fun SettingsMonitorScreen(
     onToggleLowRamFallback: (Boolean) -> Unit = {},
     onAssignSlotModel: (ModelSlot, InstalledModelEntity) -> Unit = { _, _ -> },
     onUnloadSlotModel: (ModelSlot) -> Unit = {},
+    onToggleUseSystemDefaultTts: (Boolean) -> Unit = {},
+    onToggleUseSystemDefaultStt: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -164,7 +166,9 @@ fun SettingsMonitorScreen(
         )
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("monitor_lazy_column"),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -186,8 +190,12 @@ fun SettingsMonitorScreen(
                 MultiModelSlotsCard(
                     snapshot = slotSnapshot,
                     installedModels = installedModels,
+                    useSystemDefaultTts = settings.useSystemDefaultTts,
+                    useSystemDefaultStt = settings.useSystemDefaultStt,
                     onAssignSlot = onAssignSlotModel,
                     onUnloadSlot = onUnloadSlotModel,
+                    onToggleUseSystemDefaultTts = onToggleUseSystemDefaultTts,
+                    onToggleUseSystemDefaultStt = onToggleUseSystemDefaultStt,
                 )
             }
 
@@ -416,6 +424,76 @@ fun SettingsMonitorScreen(
                             ),
                         )
                     }
+                }
+            }
+
+            // Device Optimization & Boost Hub
+            item {
+                CreamCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Device Optimization Hub", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                        Surface(shape = RoundedCornerShape(999.dp), color = colors.optimalBg) {
+                            Text(
+                                text = "Boost Ready",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.optimalFg,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.sandSurface, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Storage Capacity", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                                Text("Free ${RamBudgetCalculator.formatBytes(profile.freeStorageBytes)}", style = MaterialTheme.typography.labelMedium, color = colors.optimalFg)
+                            }
+                            LinearProgressIndicator(
+                                progress = { if (profile.totalRamBytes > 0) 0.65f else 0.5f },
+                                color = colors.actionBg,
+                                trackColor = colors.card,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text("RAM Status: ${RamBudgetCalculator.formatBytes(profile.availableRamBytes)} free of ${RamBudgetCalculator.formatBytes(profile.totalRamBytes)}", style = MaterialTheme.typography.labelSmall, color = colors.slateSecondary)
+                            Text("CPU Chip / Architecture: ${profile.primaryAbi} (${profile.logicalCores} Cores · ${profile.tier.label})", style = MaterialTheme.typography.labelSmall, color = colors.slateSecondary)
+                            Text("GPU & Graphics: ${profile.vulkanVersion}", style = MaterialTheme.typography.labelSmall, color = colors.slateSecondary)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    GunmetalButton(
+                        text = "🚀 Optimize Mobile & Boost Speed Now",
+                        onClick = {
+                            FeedbackController.onToggle(view)
+                            runCatching {
+                                val cacheDir = context.cacheDir
+                                cacheDir.listFiles()?.forEach { file ->
+                                    if (file.name != "lib" && file.name != "databases") {
+                                        file.deleteRecursively()
+                                    }
+                                }
+                                System.gc()
+                                Runtime.getRuntime().gc()
+                            }
+                            android.widget.Toast.makeText(
+                                context,
+                                "🚀 Device Optimized! Cache cleared & RAM reclaimed. Speed boosted!",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                            onRefreshHardware()
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("optimize_device_btn"),
+                    )
                 }
             }
 
@@ -663,6 +741,13 @@ fun SettingsMonitorScreen(
                             onValueChange = { onUpdateConfig(cfg.copy(topP = it)) },
                         )
                         LabeledSlider(
+                            label = "Min-P",
+                            valueText = String.format(Locale.US, "%.2f", cfg.minP),
+                            value = cfg.minP,
+                            range = 0.0f..0.25f,
+                            onValueChange = { onUpdateConfig(cfg.copy(minP = it)) },
+                        )
+                        LabeledSlider(
                             label = "Top-K",
                             valueText = "${cfg.topK}",
                             value = cfg.topK.toFloat(),
@@ -677,6 +762,90 @@ fun SettingsMonitorScreen(
                             onValueChange = { onUpdateConfig(cfg.copy(repeatPenalty = it)) },
                         )
                         Spacer(modifier = Modifier.height(8.dp))
+                        Text("Max Output Tokens", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(256, 512, 1024, 2048).forEach { maxTok ->
+                                val selected = cfg.maxTokens == maxTok
+                                Surface(
+                                    onClick = { onUpdateConfig(cfg.copy(maxTokens = maxTok)) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.actionBg else colors.sandSurface,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pro_max_tokens_$maxTok"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            text = "$maxTok",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("CPU Threads (n_threads)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0 to "Auto", 2 to "2T", 4 to "4T", 6 to "6T", 8 to "8T").forEach { (th, label) ->
+                                val selected = cfg.nThreads == th
+                                Surface(
+                                    onClick = { onUpdateConfig(cfg.copy(nThreads = th)) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.actionBg else colors.sandSurface,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pro_threads_$th"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Prompt Batch Size (n_batch)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(128, 256, 512).forEach { batch ->
+                                val selected = cfg.nBatch == batch
+                                Surface(
+                                    onClick = { onUpdateConfig(cfg.copy(nBatch = batch)) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.actionBg else colors.sandSurface,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pro_batch_$batch"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            text = "$batch",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) colors.actionFg else colors.inkPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (settings.useVulkanGpu) {
+                            LabeledSlider(
+                                label = "Vulkan GPU Layers",
+                                valueText = if (cfg.nGpuLayers <= 0) "Auto (All)" else "${cfg.nGpuLayers} layers",
+                                value = cfg.nGpuLayers.toFloat(),
+                                range = 0f..40f,
+                                onValueChange = { onUpdateConfig(cfg.copy(nGpuLayers = it.toInt())) },
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text("Context Length (n_ctx)", style = MaterialTheme.typography.labelLarge, color = colors.slateSecondary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -686,7 +855,7 @@ fun SettingsMonitorScreen(
                                     onClick = { onUpdateConfig(cfg.copy(nCtx = ctx)) },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) colors.actionBg else colors.sandSurface,
-                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pro_ctx_$ctx"),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -711,7 +880,7 @@ fun SettingsMonitorScreen(
                                     onClick = { onUpdateConfig(cfg.copy(kvCacheType = kv)) },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) colors.actionBg else colors.sandSurface,
-                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("pro_kv_${kv.name.lowercase()}"),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -748,6 +917,7 @@ fun SettingsMonitorScreen(
                                     checkedTrackColor = colors.actionBg,
                                     uncheckedTrackColor = colors.sandSurface,
                                 ),
+                                modifier = Modifier.testTag("pro_flash_attention_switch"),
                             )
                         }
                     }

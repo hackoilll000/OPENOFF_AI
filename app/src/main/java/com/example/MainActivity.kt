@@ -4,8 +4,10 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -85,11 +87,14 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.audio.UiSoundEffects
+import com.example.core.engines.CompanionPreflightReport
+import com.example.core.engines.CompanionRequirement
 import com.example.core.feedback.FeedbackController
 import com.example.core.nativebridge.LlamaEngine
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.core.performance.UiPerformanceProfile
 import com.example.domain.model.AppAppearanceConfig
+import com.example.ui.components.CompanionPreflightDialog
 import com.example.ui.components.GuardrailBlockedDialog
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
@@ -349,10 +354,29 @@ private fun LocalVaultApp(
     val nativeCaps by viewModel.nativeCapabilities.collectAsStateWithLifecycle()
     val nativeDiagnosticError by viewModel.nativeDiagnosticError.collectAsStateWithLifecycle()
     val slotSnapshot by viewModel.slotSnapshot.collectAsStateWithLifecycle()
+    val speechCaptureState by viewModel.speechCaptureState.collectAsStateWithLifecycle()
+    val voiceErrorBanner by viewModel.voiceErrorBanner.collectAsStateWithLifecycle()
     val pipelineState by viewModel.pipelineState.collectAsStateWithLifecycle()
     val pipelineLifecycleLog by viewModel.pipelineLifecycleLog.collectAsStateWithLifecycle()
     val mmapTelemetry by viewModel.mmapTelemetry.collectAsStateWithLifecycle()
+    val preflightReports by viewModel.preflightReports.collectAsStateWithLifecycle()
+    val preflightMissingCompanions by viewModel.preflightMissingCompanions.collectAsStateWithLifecycle()
     val requestedTab by pendingNavTab.collectAsStateWithLifecycle()
+
+    var pendingAttachTarget by remember { mutableStateOf<Pair<CompanionPreflightReport, CompanionRequirement>?>(null) }
+    val companionAttachLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val pair = pendingAttachTarget
+        pendingAttachTarget = null
+        if (uri != null && pair != null) {
+            viewModel.attachLocalCompanionFile(
+                report = pair.first,
+                targetRelativePath = pair.second.targetRelativePath,
+                uri = uri,
+            )
+        }
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(LocalVaultTab.CHAT) }
     var forceReplayTutorial by rememberSaveable { mutableStateOf(false) }
@@ -525,6 +549,11 @@ private fun LocalVaultApp(
                                 chatState = chatState,
                                 installedModels = installedModels,
                                 activeModelId = chatState.loadedModelId ?: settings.activeModelId,
+                                multiModelSlots = slotSnapshot,
+                                speechCaptureState = speechCaptureState,
+                                voiceErrorBanner = voiceErrorBanner,
+                                useSystemDefaultTts = settings.useSystemDefaultTts,
+                                useSystemDefaultStt = settings.useSystemDefaultStt,
                                 vaultLocked = settings.vaultLocked,
                                 thinkingMode = settings.inferenceConfig.thinkingMode,
                                 inferenceConfig = settings.inferenceConfig,
@@ -552,6 +581,10 @@ private fun LocalVaultApp(
                                 onSaveDraft = viewModel::saveDraft,
                                 onConsumeSharedText = viewModel::consumeSharedIncomingText,
                                 onConsumeQuickVoice = viewModel::consumeQuickVoiceTrigger,
+                                onToggleOfflineVoice = { fallback -> viewModel.startOrToggleOfflineVoiceInput(fallback) },
+                                onStopOfflineVoice = viewModel::stopOfflineVoiceInput,
+                                onClearVoiceTranscript = viewModel::consumeVoiceTranscript,
+                                onDismissVoiceError = viewModel::dismissVoiceError,
                                 onRegenerateLast = viewModel::regenerateLastResponse,
                                 onEditMessage = viewModel::editAndResendMessage,
                                 onAttachImage = viewModel::attachImage,
@@ -627,6 +660,8 @@ private fun LocalVaultApp(
                                 vaultLocked = settings.vaultLocked,
                                 inferenceConfig = settings.inferenceConfig,
                                 recommendedMaxCtx = LlamaEngine.recommendedMaxCtx(profile.totalRamBytes, profile.availableRamBytes),
+                                preflightReports = preflightReports,
+                                onRepairCompanions = viewModel::inspectModelCompanions,
                                 onToggleVault = { viewModel.setVaultLocked(!settings.vaultLocked) },
                                 onLoadModel = viewModel::loadModel,
                                 onUnloadModel = viewModel::unloadModel,
@@ -673,6 +708,8 @@ private fun LocalVaultApp(
                                 onToggleLowRamFallback = viewModel::setLowRamAutoFallback,
                                 onAssignSlotModel = viewModel::assignModelToSlot,
                                 onUnloadSlotModel = viewModel::unloadSlot,
+                                onToggleUseSystemDefaultTts = viewModel::setUseSystemDefaultTts,
+                                onToggleUseSystemDefaultStt = viewModel::setUseSystemDefaultStt,
                             )
                         }
                     }
@@ -740,6 +777,18 @@ private fun LocalVaultApp(
             trace = trace,
             onContinue = viewModel::dismissNativeDiagnostic,
             continueLabel = "Close",
+        )
+    }
+
+    preflightMissingCompanions?.let { report ->
+        CompanionPreflightDialog(
+            report = report,
+            onDownloadMissing = { viewModel.downloadMissingCompanions(report) },
+            onAttachLocal = { req ->
+                pendingAttachTarget = report to req
+                companionAttachLauncher.launch(arrayOf("*/*"))
+            },
+            onDismiss = viewModel::dismissPreflightDialog,
         )
     }
 }

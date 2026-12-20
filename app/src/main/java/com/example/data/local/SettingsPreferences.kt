@@ -48,6 +48,8 @@ data class AppSettings(
         com.example.domain.model.ExecutionMemoryPolicy.MEMORY_SAVER,
     val ttsAutoUnload: Boolean = true,
     val lowRamAutoFallback: Boolean = true,
+    val useSystemDefaultTts: Boolean = false,
+    val useSystemDefaultStt: Boolean = false,
     val encryptedHfToken: String = "",
     val inferenceConfig: InferenceConfig = InferenceConfig(),
 ) {
@@ -100,6 +102,8 @@ class SettingsPreferences(private val context: Context) {
         val EXECUTION_MEMORY_POLICY = stringPreferencesKey("execution_memory_policy")
         val TTS_AUTO_UNLOAD = booleanPreferencesKey("tts_auto_unload")
         val LOW_RAM_AUTO_FALLBACK = booleanPreferencesKey("low_ram_auto_fallback")
+        val USE_SYSTEM_DEFAULT_TTS = booleanPreferencesKey("use_system_default_tts")
+        val USE_SYSTEM_DEFAULT_STT = booleanPreferencesKey("use_system_default_stt")
     }
 
     val settingsFlow: Flow<AppSettings> = context.localVaultPrefs.data
@@ -177,6 +181,8 @@ class SettingsPreferences(private val context: Context) {
                 }.getOrDefault(com.example.domain.model.ExecutionMemoryPolicy.MEMORY_SAVER),
                 ttsAutoUnload = p[Keys.TTS_AUTO_UNLOAD] ?: true,
                 lowRamAutoFallback = p[Keys.LOW_RAM_AUTO_FALLBACK] ?: true,
+                useSystemDefaultTts = p[Keys.USE_SYSTEM_DEFAULT_TTS] ?: false,
+                useSystemDefaultStt = p[Keys.USE_SYSTEM_DEFAULT_STT] ?: false,
                 encryptedHfToken = p[Keys.HF_TOKEN] ?: "",
                 inferenceConfig = InferenceConfig(
                     temperature = p[Keys.TEMPERATURE] ?: 0.7f,
@@ -299,6 +305,14 @@ class SettingsPreferences(private val context: Context) {
 
     suspend fun setLowRamAutoFallback(enabled: Boolean) {
         context.localVaultPrefs.edit { it[Keys.LOW_RAM_AUTO_FALLBACK] = enabled }
+    }
+
+    suspend fun setUseSystemDefaultTts(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.USE_SYSTEM_DEFAULT_TTS] = enabled }
+    }
+
+    suspend fun setUseSystemDefaultStt(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.USE_SYSTEM_DEFAULT_STT] = enabled }
     }
 
     suspend fun saveHfToken(plainToken: String) {

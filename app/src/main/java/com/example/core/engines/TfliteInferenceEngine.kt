@@ -70,19 +70,32 @@ class TfliteInferenceEngine : InferenceEngine {
                     fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, file.length())
                 }
                 val opts = Interpreter.Options().apply {
-                    numThreads = request.nThreads.coerceIn(1, 4)
+                    setNumThreads(request.nThreads.coerceIn(1, 8))
+                    setUseXNNPACK(true)
+                    setAllowFp16PrecisionForFp32(true)
+                    setUseNNAPI(true)
                 }
-                interpreter = Interpreter(mapped, opts)
+                val (createdInterp, accelTag) = runCatching {
+                    Interpreter(mapped, opts) to "NNAPI+XNNPACK"
+                }.getOrElse {
+                    val cpuOpts = Interpreter.Options().apply {
+                        setNumThreads(request.nThreads.coerceIn(1, 8))
+                        setUseXNNPACK(true)
+                        setAllowFp16PrecisionForFp32(true)
+                    }
+                    Interpreter(mapped, cpuOpts) to "XNNPACK+FP16"
+                }
+                interpreter = createdInterp
                 mappedModel = mapped
                 activeModelId = request.model.id
                 activeModelFileBytes = file.length()
+                EngineLoadOutcome.Loaded(
+                    engineType = engineType,
+                    activeModelId = request.model.id,
+                    estimatedRamBytes = estimatedRamBytes(),
+                    note = "Loaded ${request.model.fileName} via TFLite mmap (${request.nThreads.coerceIn(1, 8)}T · $accelTag)",
+                )
             }
-            EngineLoadOutcome.Loaded(
-                engineType = engineType,
-                activeModelId = request.model.id,
-                estimatedRamBytes = estimatedRamBytes(),
-                note = "Loaded ${request.model.fileName} via TFLite mmap",
-            )
         } catch (oom: OutOfMemoryError) {
             unload("OOM loading TFLite")
             EngineLoadOutcome.Failed(
@@ -100,6 +113,12 @@ class TfliteInferenceEngine : InferenceEngine {
         params: EngineInferParams,
     ): EngineInferResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
+        val prevPriority = runCatching {
+            val tid = android.os.Process.myTid()
+            val cur = android.os.Process.getThreadPriority(tid)
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            cur
+        }.getOrNull()
         try {
             val interp = interpreter
             val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
@@ -167,13 +186,17 @@ class TfliteInferenceEngine : InferenceEngine {
                 output = resultData,
                 durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                 engineUsed = engineType,
-                telemetryNote = "TFLite mmap inference (${w}x${h})",
+                telemetryNote = "TFLite mmap XNNPACK/FP16 inference (${w}x${h})",
             )
         } catch (oom: OutOfMemoryError) {
             unload("OOM during TFLite inference")
             EngineInferResult.Failure("Out of memory in TFLite — unloaded safely.", oomRecovered = true)
         } catch (t: Throwable) {
             EngineInferResult.Failure("TFLite inference error: ${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
     }
 

@@ -33,7 +33,7 @@ class MultiModalEngineHub(context: Context? = null) {
     val llamaEngine = LlamaCppInferenceEngine()
     val onnxEngine = OnnxInferenceEngine(context)
     val tfliteEngine = TfliteInferenceEngine()
-    val whisperEngine = AudioWhisperEngine()
+    val whisperEngine = AudioWhisperEngine(onnxEngine)
     val diffusionEngine = DiffusionStudioEngine()
 
     private val enginesByType: Map<EngineType, InferenceEngine> = mapOf(

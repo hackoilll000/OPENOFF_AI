@@ -72,8 +72,16 @@ object LlamaLatestBridge {
     fun hasVisionProjectorLoaded(): Boolean =
         isLoaded && runCatching { nativeHasVisionProjectorLoaded() }.getOrDefault(false)
 
-    fun computeEmbedding(text: String): FloatArray? =
-        if (isLoaded) runCatching { nativeComputeEmbedding(text) }.getOrNull() else null
+    fun computeEmbedding(text: String): FloatArray? {
+        if (!isLoaded) return null
+        val raw = runCatching { nativeComputeEmbedding(text) }.getOrNull() ?: return null
+        if (raw.isEmpty()) return null
+        var sumSq = 0.0
+        for (v in raw) sumSq += v * v
+        if (sumSq <= 0.0) return raw
+        val norm = kotlin.math.sqrt(sumSq).toFloat()
+        return FloatArray(raw.size) { i -> raw[i] / norm }
+    }
 
     fun getActiveBackend(): String =
         if (isLoaded) runCatching { nativeGetActiveBackend() }.getOrDefault("UNIFIED CPU") else "Unavailable"
@@ -81,6 +89,13 @@ object LlamaLatestBridge {
     fun getLastError(): String =
         if (isLoaded) runCatching { nativeGetLastError() }.getOrDefault("")
         else (loadError ?: "Unified libllama_latest.so is not compiled in this APK build.")
+
+    fun getLogRingBuffer(): String =
+        if (isLoaded) runCatching { nativeGetLogRingBuffer() }.getOrDefault("") else ""
+
+    fun healthCheck(): String =
+        if (isLoaded) runCatching { nativeHealthCheck() }.getOrDefault("Unavailable")
+        else "Bundled fallback runtime active (no custom libllama_latest.so)"
 
     fun getEngineVersion(): String =
         if (isLoaded) runCatching { nativeGetEngineVersion() }.getOrDefault("UNIFIED") else "Bundled fallback"
@@ -138,6 +153,8 @@ object LlamaLatestBridge {
     private external fun nativeHasVisionProjectorLoaded(): Boolean
     private external fun nativeComputeEmbedding(text: String): FloatArray?
     private external fun nativeGetLastError(): String
+    private external fun nativeGetLogRingBuffer(): String
+    private external fun nativeHealthCheck(): String
     private external fun nativeGetEngineVersion(): String
     private external fun nativeGetActiveBackend(): String
 

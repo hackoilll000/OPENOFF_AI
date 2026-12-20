@@ -1,1 +1,1 @@
-2b2bb75e9f443bb37535bbed56aaa650222c3b0be10b5221dc4733cac288fffb  LocalVault-v1.3.0.apk
+89cf939ab3ab3d2c8a10e8be327de80e684baf24911d3d215420e094a0e3c97f  LocalVault-v1.3.0.apk

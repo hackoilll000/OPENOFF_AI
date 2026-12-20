@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -17,6 +18,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AccentPreset
 import com.example.domain.model.AppAppearanceConfig
@@ -271,6 +273,36 @@ object AppThemeEngine {
             onErrorContainer = palette.blockedFg,
         )
     }
+
+    private fun TextStyle.scaledBy(factor: Float): TextStyle = copy(
+        fontSize = if (fontSize.isSp) fontSize * factor else fontSize,
+        lineHeight = if (lineHeight.isSp) lineHeight * factor else lineHeight,
+    )
+
+    fun scaleTypography(
+        base: Typography = LocalVaultTypography,
+        fontScale: Float,
+    ): Typography {
+        if (fontScale in 0.99f..1.01f) return base
+        val s = fontScale.coerceIn(0.85f, 1.30f)
+        return base.copy(
+            displayLarge = base.displayLarge.scaledBy(s),
+            displayMedium = base.displayMedium.scaledBy(s),
+            displaySmall = base.displaySmall.scaledBy(s),
+            headlineLarge = base.headlineLarge.scaledBy(s),
+            headlineMedium = base.headlineMedium.scaledBy(s),
+            headlineSmall = base.headlineSmall.scaledBy(s),
+            titleLarge = base.titleLarge.scaledBy(s),
+            titleMedium = base.titleMedium.scaledBy(s),
+            titleSmall = base.titleSmall.scaledBy(s),
+            bodyLarge = base.bodyLarge.scaledBy(s),
+            bodyMedium = base.bodyMedium.scaledBy(s),
+            bodySmall = base.bodySmall.scaledBy(s),
+            labelLarge = base.labelLarge.scaledBy(s),
+            labelMedium = base.labelMedium.scaledBy(s),
+            labelSmall = base.labelSmall.scaledBy(s),
+        )
+    }
 }
 
 private val DefaultDarkColors = AppThemeEngine.resolvePalette(AppAppearanceConfig(themeMode = ThemeMode.DARK), true)
@@ -330,17 +362,10 @@ fun LocalVaultTheme(
     }
     val colorScheme = dynamicScheme ?: AppThemeEngine.toColorScheme(palette)
 
-    val scaledTypography = if (appearance.fontScale in 0.99f..1.01f) {
-        LocalVaultTypography
-    } else {
-        val s = appearance.fontScale.coerceIn(0.85f, 1.30f)
-        LocalVaultTypography.copy(
-            bodyLarge = LocalVaultTypography.bodyLarge.copy(fontSize = LocalVaultTypography.bodyLarge.fontSize * s),
-            bodyMedium = LocalVaultTypography.bodyMedium.copy(fontSize = LocalVaultTypography.bodyMedium.fontSize * s),
-            titleMedium = LocalVaultTypography.titleMedium.copy(fontSize = LocalVaultTypography.titleMedium.fontSize * s),
-            labelLarge = LocalVaultTypography.labelLarge.copy(fontSize = LocalVaultTypography.labelLarge.fontSize * s),
-        )
-    }
+    val scaledTypography = AppThemeEngine.scaleTypography(
+        base = LocalVaultTypography,
+        fontScale = appearance.fontScale,
+    )
 
     CompositionLocalProvider(
         LocalVaultColors provides palette,

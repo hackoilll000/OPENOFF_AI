@@ -36,7 +36,8 @@ object ModelMetadataParser {
             ModelFormat.TFLITE -> parseTfliteDescriptor(file, combinedHint)
             ModelFormat.NCNN -> parseNcnnDescriptor(file, combinedHint)
             ModelFormat.BIN_GGML -> parseBinDescriptor(file, combinedHint)
-            ModelFormat.SAFETENSORS, ModelFormat.UNKNOWN -> classifyByHint(
+            ModelFormat.SAFETENSORS -> parseSafetensorsDescriptor(file, combinedHint)
+            ModelFormat.UNKNOWN -> classifyByHint(
                 fileName = file.name,
                 combinedHint = combinedHint,
                 format = format,
@@ -56,6 +57,11 @@ object ModelMetadataParser {
                 if (le4 == TFLITE_MAGIC_LE) return ModelFormat.TFLITE
                 val asciiHead = String(head, Charsets.US_ASCII)
                 if (asciiHead.startsWith(NCNN_MAGIC)) return ModelFormat.NCNN
+                if (nameLower.endsWith(".safetensors") || isSafeTensorsHeader(head)) {
+                    if (isSafeTensorsHeader(head) || nameLower.endsWith(".safetensors")) {
+                        return ModelFormat.SAFETENSORS
+                    }
+                }
             }
         }
         return when {
@@ -67,6 +73,112 @@ object ModelMetadataParser {
             nameLower.endsWith(".safetensors") -> ModelFormat.SAFETENSORS
             else -> ModelFormat.UNKNOWN
         }
+    }
+
+    private fun isSafeTensorsHeader(head: ByteArray): Boolean {
+        if (head.size < 10) return false
+        val headerLen = ByteBuffer.wrap(head, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+        if (headerLen !in 2L..(100L * 1024L * 1024L)) return false
+        val tailStr = String(head, 8, head.size - 8, Charsets.UTF_8).trimStart()
+        return tailStr.startsWith("{")
+    }
+
+    private fun parseSafetensorsDescriptor(file: File, combinedHint: String): ParsedModelDescriptor {
+        val headerJson = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (file.length() < 10L) return@runCatching ""
+                val lenBuf = ByteArray(8)
+                raf.readFully(lenBuf)
+                val headerLen = ByteBuffer.wrap(lenBuf).order(ByteOrder.LITTLE_ENDIAN).long
+                if (headerLen <= 2L) return@runCatching ""
+                val toRead = minOf(headerLen, 512L * 1024L).toInt()
+                val buf = ByteArray(toRead)
+                val read = raf.read(buf)
+                if (read > 0) String(buf, 0, read, Charsets.UTF_8).lowercase() else ""
+            }
+        }.getOrDefault("")
+
+        val dir = file.parentFile
+        val configBlob = listOf("config.json", "model_index.json")
+            .mapNotNull { name ->
+                dir?.let { File(it, name) }?.takeIf { it.exists() && it.isFile }
+            }
+            .joinToString(" ") { f ->
+                runCatching { f.readText().take(8192).lowercase() }.getOrDefault("")
+            }
+
+        val blob = "$combinedHint $configBlob $headerJson"
+        val category = when {
+            hasAny(
+                blob,
+                "model.diffusion_model", "first_stage_model", "cond_stage_model",
+                "double_blocks", "single_blocks", "transformer_blocks",
+                "stable-diffusion", "sdxl", "sd-turbo", "flux", "wan2", "ltx", "sd3",
+                "diffusers", "stablediffusion", "unet2d", "vae", "lora_unet",
+            ) -> ModelCategory.IMAGE_GENERATION
+            hasAny(blob, "encoder.conv1", "encoder.blocks", "whisper", "conformer", "parakeet", "asr", "cohere-transcribe") ->
+                ModelCategory.SPEECH_TO_TEXT
+            hasAny(blob, "vocoder", "phoneme", "piper", "kokoro", "zonos", "vits", "speaker_encoder", "outetts") ->
+                ModelCategory.TEXT_TO_SPEECH
+            hasAny(blob, "vision_tower", "visual.", "vision_model", "multi_modal_projector", "smolvlm", "llava", "qwen2_vl", "internvl") ->
+                ModelCategory.VISION_VLM
+            hasAny(blob, "rrdb", "realesrgan", "esrgan", "rmbg", "birefnet", "upscal") ->
+                ModelCategory.IMAGE_UPSCALING
+            hasAny(blob, "depth-anything", "dpt", "midas", "monodepth") ->
+                ModelCategory.DEPTH_ESTIMATION
+            hasAny(blob, "embeddings.word_embeddings", "bge-", "minilm", "nomic", "e5-") ->
+                ModelCategory.TEXT_EMBEDDINGS
+            hasAny(blob, "marian", "nllb", "opus-mt") ->
+                ModelCategory.TRANSLATION
+            else -> ModelCategory.TEXT_GENERATION
+        }
+
+        val engine = when (category) {
+            ModelCategory.IMAGE_GENERATION -> EngineType.STABLE_DIFFUSION_CPP
+            ModelCategory.SPEECH_TO_TEXT -> EngineType.WHISPER_CPP
+            ModelCategory.TEXT_TO_SPEECH, ModelCategory.TRANSLATION,
+            ModelCategory.IMAGE_UPSCALING, ModelCategory.DEPTH_ESTIMATION,
+            ModelCategory.TEXT_TO_AUDIO_MUSIC -> EngineType.ONNX_RUNTIME
+            else -> EngineType.LLAMA_CPP
+        }
+
+        val role = when (category) {
+            ModelCategory.IMAGE_GENERATION, ModelCategory.IMAGE_UPSCALING, ModelCategory.DEPTH_ESTIMATION ->
+                GgufModelRole.IMAGE_DIFFUSION
+            ModelCategory.SPEECH_TO_TEXT, ModelCategory.TEXT_TO_SPEECH, ModelCategory.TEXT_TO_AUDIO_MUSIC ->
+                GgufModelRole.AUDIO_TTS
+            ModelCategory.VISION_VLM -> GgufModelRole.VISION_LANGUAGE_MODEL
+            ModelCategory.TEXT_EMBEDDINGS -> GgufModelRole.EMBEDDING
+            else -> GgufModelRole.TEXT_LLM
+        }
+
+        val arch = when (category) {
+            ModelCategory.IMAGE_GENERATION -> inferDiffusionArch(blob)
+            ModelCategory.SPEECH_TO_TEXT -> "whisper-safetensors"
+            ModelCategory.TEXT_TO_SPEECH -> "tts-safetensors"
+            ModelCategory.VISION_VLM -> "vlm-safetensors"
+            else -> "safetensors"
+        }
+
+        val quantLabel = when {
+            "\"bf16\"" in headerJson -> "BF16"
+            "\"f16\"" in headerJson -> "FP16"
+            "\"f8_e4m3\"" in headerJson || "\"fp8\"" in combinedHint -> "FP8"
+            "\"f32\"" in headerJson -> "FP32"
+            else -> GgufHeaderParser.inferQuantFromFilename(file.name).takeIf { it != "GGUF" } ?: "SAFETENSORS"
+        }
+
+        return ParsedModelDescriptor(
+            category = category,
+            format = ModelFormat.SAFETENSORS,
+            engineType = engine,
+            role = role,
+            architecture = arch,
+            quantLabel = quantLabel,
+            chatTemplate = if (category == ModelCategory.TEXT_GENERATION || category == ModelCategory.VISION_VLM) "Auto / ChatML" else "N/A (${category.badgeLabel})",
+            isEmbedding = category == ModelCategory.TEXT_EMBEDDINGS,
+            diagnosticSummary = "${category.displayName} · Safetensors ($arch) → ${engine.shortLabel}",
+        )
     }
 
     private fun parseGgufDescriptor(
@@ -102,7 +214,7 @@ object ModelMetadataParser {
                 ModelCategory.TEXT_EMBEDDINGS
             preflight.role == GgufModelRole.VISION_LANGUAGE_MODEL || preflight.isVisionBaseModel ->
                 ModelCategory.VISION_VLM
-            hasAny(deepBlob, "summariz", "bart", "t5-summary", "pegasus") ->
+            hasAny(deepBlob, "summariz", "facebook/bart", "/bart-", "bart-large", "bart-base", "t5-summary", "pegasus") ->
                 ModelCategory.SUMMARIZATION
             else -> ModelCategory.TEXT_GENERATION
         }
@@ -169,7 +281,7 @@ object ModelMetadataParser {
                 ModelCategory.DEPTH_ESTIMATION
             hasAny(graphBlob, "yolo", "mobilenet", "detr", "ssd", "efficientdet", "bboxes", "detection") ->
                 ModelCategory.IMAGE_DETECTION
-            hasAny(graphBlob, "esrgan", "realesrgan", "swinir", "rmbg", "u2net", "birefnet", "upscal", "super_res") ->
+            hasAny(graphBlob, "esrgan", "realesrgan", "swinir", "swin2sr", "swin", "rmbg", "u2net", "birefnet", "upscal", "super_res", "swin2") ->
                 ModelCategory.IMAGE_UPSCALING
             hasAny(graphBlob, "vits", "tts", "voice") ->
                 ModelCategory.TEXT_TO_SPEECH
@@ -181,7 +293,7 @@ object ModelMetadataParser {
                 ModelCategory.TEXT_EMBEDDINGS
             hasAny(graphBlob, "musicgen", "yue", "audio_gen") ->
                 ModelCategory.TEXT_TO_AUDIO_MUSIC
-            hasAny(graphBlob, "bart", "t5", "summar") ->
+            hasAny(graphBlob, "facebook/bart", "/bart-", "bart-large", "bart-base", "flan-t5", "summar") ->
                 ModelCategory.SUMMARIZATION
             else -> ModelCategory.TEXT_TO_SPEECH
         }
@@ -298,7 +410,7 @@ object ModelMetadataParser {
         val h = combinedHint.lowercase()
         val category = when {
             hasAny(h, "stable-diffusion", "sdxl", "sd-turbo", "flux", "ltx-video", "wan2") -> ModelCategory.IMAGE_GENERATION
-            hasAny(h, "realesrgan", "esrgan", "rmbg", "upscal", "swinir") -> ModelCategory.IMAGE_UPSCALING
+            hasAny(h, "realesrgan", "esrgan", "rmbg", "upscal", "swinir", "swin2sr", "swin", "super_res", "swin2") -> ModelCategory.IMAGE_UPSCALING
             hasAny(h, "depth-anything", "depth", "midas") -> ModelCategory.DEPTH_ESTIMATION
             hasAny(h, "yolo", "mobilenet", "efficientdet", "detr", "object-detect") -> ModelCategory.IMAGE_DETECTION
             hasAny(h, "nllb", "marian", "opus-mt", "translat") -> ModelCategory.TRANSLATION
@@ -307,7 +419,7 @@ object ModelMetadataParser {
             hasAny(h, "whisper", "cohere-transcribe", "asr") -> ModelCategory.SPEECH_TO_TEXT
             hasAny(h, "piper", "kokoro", "outetts", "zonos", "tts") -> ModelCategory.TEXT_TO_SPEECH
             hasAny(h, "musicgen", "yue") -> ModelCategory.TEXT_TO_AUDIO_MUSIC
-            hasAny(h, "summar", "bart", "t5-") -> ModelCategory.SUMMARIZATION
+            hasAny(h, "summar", "facebook/bart", "/bart-", "bart-large", "t5-") -> ModelCategory.SUMMARIZATION
             else -> ModelCategory.TEXT_GENERATION
         }
         val engine = category.recommendedRuntime

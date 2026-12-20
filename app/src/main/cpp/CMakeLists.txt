@@ -19,6 +19,8 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 option(LOCALVAULT_ENABLE_VULKAN "Enable Vulkan GPU offload in unified llama.cpp engine" OFF)
 option(LOCALVAULT_ENABLE_MULTIMODAL "Enable clip/mtmd vision projector support" ON)
+option(LOCALVAULT_ENABLE_WHISPER "Enable optional whisper.cpp offline STT static linkage" OFF)
+option(LOCALVAULT_ENABLE_SHERPA_ONNX "Enable optional Sherpa-ONNX offline TTS/STT linkage" OFF)
 
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -93,6 +95,13 @@ elseif(HAS_CLIP_SOURCE)
     target_compile_definitions(llama_latest PRIVATE LOCALVAULT_HAS_CLIP=1)
 endif()
 
+if(LOCALVAULT_ENABLE_WHISPER)
+    target_compile_definitions(llama_latest PRIVATE LOCALVAULT_HAS_WHISPER_BRIDGE=1)
+endif()
+if(LOCALVAULT_ENABLE_SHERPA_ONNX)
+    target_compile_definitions(llama_latest PRIVATE LOCALVAULT_HAS_SHERPA_BRIDGE=1)
+endif()
+
 target_compile_definitions(llama_latest PRIVATE
     LOCALVAULT_ENGINE_UNIFIED=1
     LOCALVAULT_ENGINE_LATEST=1
@@ -107,6 +116,7 @@ target_compile_options(llama_latest PRIVATE
     -Wno-unused-parameter
     -ffunction-sections
     -fdata-sections
+    $<$<STREQUAL:${ANDROID_ABI},arm64-v8a>:-march=armv8-a+fp+simd>
 )
 
 if(LOCALVAULT_ENABLE_VULKAN)

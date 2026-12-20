@@ -63,6 +63,8 @@ class LlamaCppInferenceEngine : InferenceEngine {
                 modelPath = file.absolutePath,
                 nCtx = request.nCtx,
                 nThreads = request.nThreads,
+                nBatch = request.nBatch,
+                nGpuLayers = request.nGpuLayers,
                 useMmap = request.useMmap,
                 useVulkanGpu = request.useVulkanGpu,
                 flashAttn = request.flashAttention,
@@ -114,16 +116,23 @@ class LlamaCppInferenceEngine : InferenceEngine {
         try {
             if (category == ModelCategory.TEXT_EMBEDDINGS) {
                 val text = input.asSummaryText()
-                val vector = computeDeterministicFallbackEmbedding(text, dims = 384)
+                val nativeVec = LlamaEngine.computeEmbedding(text)
+                val vector = nativeVec ?: computeDeterministicFallbackEmbedding(text, dims = 384)
                 return@withContext EngineInferResult.Success(
                     output = ModalityData.FloatArray(
                         values = vector,
                         shape = intArrayOf(1, vector.size),
-                        label = "Embedding (384-d)",
+                        label = "Embedding (${vector.size}-d)",
                     ),
                     durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                     engineUsed = engineType,
-                    telemetryNote = if (isLoaded()) "llama.cpp embedding pass" else "Normalized semantic embedding",
+                    telemetryNote = if (nativeVec != null) {
+                        "Native llama.cpp embedding (${vector.size}-d)"
+                    } else if (isLoaded()) {
+                        "llama.cpp embedding pass (${vector.size}-d)"
+                    } else {
+                        "Normalized semantic embedding"
+                    },
                 )
             }
 

@@ -7,6 +7,8 @@ import com.example.domain.model.GgufMetadata
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import retrofit2.HttpException
@@ -56,17 +58,29 @@ data class HubModelFile(
     val downloadUrl: String,
     val branch: String = "main",
     val inspectedMetadata: GgufMetadata? = null,
+    val isCompanion: Boolean = false,
+    val targetBundleDirName: String? = null,
+    val targetRelativePath: String? = null,
 )
 
 class HuggingFaceRepository(
     private val tokenProvider: () -> String? = { null },
 ) {
+    private val repoBundleCache = java.util.concurrent.ConcurrentHashMap<String, List<HubModelFile>>()
     private val whitelistInterceptor = NetworkWhitelistInterceptor()
 
+    private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    private val sharedDispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 12
+    }
+
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(sharedDispatcher)
+        .connectionPool(sharedConnectionPool)
         .addInterceptor(whitelistInterceptor)
         .addNetworkInterceptor(whitelistInterceptor)
-        .connectTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
@@ -74,7 +88,7 @@ class HuggingFaceRepository(
         .build()
 
     val downloadClient: OkHttpClient = okHttpClient.newBuilder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -117,6 +131,9 @@ class HuggingFaceRepository(
                 categoryFilter == "TTS" -> "text-to-speech"
                 categoryFilter == "Image" -> "text-to-image"
                 categoryFilter == "Video" -> "text-to-video"
+                categoryFilter == "Embeddings" -> "feature-extraction"
+                categoryFilter == "Translate" -> "translation"
+                categoryFilter == "VisionAI" -> "depth-estimation"
                 else -> "gguf"
             }
             val effectiveQuery = when {
@@ -124,10 +141,13 @@ class HuggingFaceRepository(
                 categoryFilter == "Code" -> "coder gguf"
                 categoryFilter == "Uncensored" -> "abliterated gguf"
                 categoryFilter == "Vision" -> "vl gguf"
-                categoryFilter == "Audio" -> "whisper gguf"
-                categoryFilter == "TTS" -> "kokoro onnx"
+                categoryFilter == "Audio" -> "whisper onnx gguf"
+                categoryFilter == "TTS" -> "piper kokoro onnx"
                 categoryFilter == "Image" -> "sd lcm gguf"
                 categoryFilter == "Video" -> "ltx wan gguf"
+                categoryFilter == "Embeddings" -> "bge minilm gguf onnx"
+                categoryFilter == "Translate" -> "nllb opus-mt onnx"
+                categoryFilter == "VisionAI" -> "yolo depth-anything realesrgan onnx"
                 else -> "qwen2.5 instruct gguf"
             }
             api.searchModels(
@@ -140,7 +160,10 @@ class HuggingFaceRepository(
         }
     }
 
-    suspend fun listDownloadableFiles(repoId: String): Result<List<HubModelFile>> = withContext(Dispatchers.IO) {
+    fun getCachedBundleFiles(repoId: String): List<HubModelFile>? = repoBundleCache[repoId]
+
+    suspend fun listRepoBundleFiles(repoId: String): Result<List<HubModelFile>> = withContext(Dispatchers.IO) {
+        repoBundleCache[repoId]?.let { return@withContext Result.success(it) }
         runCatching {
             val (branch, tree) = try {
                 "main" to api.getRepoTree(repoId = repoId, revision = "main", recursive = true, auth = authHeader())
@@ -152,28 +175,40 @@ class HuggingFaceRepository(
                 }
             }
 
-            val supportedExt = listOf(".gguf", ".onnx", ".safetensors", ".bin", ".tflite", ".task", ".pte")
-            val modelFiles = tree.filter { entry ->
-                entry.type == "file" && supportedExt.any { ext -> entry.path.lowercase(Locale.US).endsWith(ext) }
+            val mapped = tree.filter { entry ->
+                if (entry.type != "file") return@filter false
+                val lower = entry.path.lowercase(Locale.US)
+                PRIMARY_WEIGHT_EXTENSIONS.any { lower.endsWith(it) } ||
+                    COMPANION_EXTENSIONS.any { lower.endsWith(it) } ||
+                    lower.contains("espeak-ng-data/")
             }.map { entry ->
                 val fileName = entry.path.substringAfterLast('/')
+                val lower = entry.path.lowercase(Locale.US)
                 val exactSize = entry.lfs?.size?.takeIf { it > 0L } ?: entry.size
                 val encodedPath = entry.path.split('/').joinToString("/") { segment ->
                     URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
                 }
+                val isWeight = PRIMARY_WEIGHT_EXTENSIONS.any { lower.endsWith(it) }
                 HubModelFile(
                     repoId = repoId,
                     path = entry.path,
                     fileName = fileName,
                     sizeBytes = exactSize,
                     sha256Oid = entry.lfs?.oid,
-                    quantLabel = GgufHeaderParser.inferQuantFromFilename(fileName),
+                    quantLabel = if (isWeight) GgufHeaderParser.inferQuantFromFilename(fileName) else "CONFIG",
                     downloadUrl = "https://huggingface.co/$repoId/resolve/$branch/$encodedPath?download=true",
                     branch = branch,
+                    isCompanion = !isWeight,
                 )
             }
+            repoBundleCache[repoId] = mapped
+            mapped
+        }
+    }
 
-            modelFiles.sortedWith(
+    suspend fun listDownloadableFiles(repoId: String): Result<List<HubModelFile>> = withContext(Dispatchers.IO) {
+        listRepoBundleFiles(repoId).map { all ->
+            all.filter { !it.isCompanion }.sortedWith(
                 compareBy<HubModelFile> {
                     val lower = it.fileName.lowercase(Locale.US)
                     when {
@@ -223,7 +258,33 @@ class HuggingFaceRepository(
         return trimmed
     }
 
+    fun clearBundleCache(repoId: String? = null) {
+        if (repoId == null) repoBundleCache.clear() else repoBundleCache.remove(repoId)
+    }
+
     companion object {
+        val PRIMARY_WEIGHT_EXTENSIONS: List<String> = listOf(
+            ".gguf",
+            ".onnx",
+            ".safetensors",
+            ".bin",
+            ".tflite",
+            ".litertlm",
+            ".task",
+            ".pte",
+            ".param",
+        )
+
+        val COMPANION_EXTENSIONS: List<String> = listOf(
+            ".json",
+            ".txt",
+            ".vocab",
+            ".model",
+            ".tiktoken",
+            ".spiece",
+            ".merges",
+        )
+
         /**
          * Estimates typical Q4_K_M / mobile-quantized download size directly from a
          * Hugging Face repo ID or tag so users immediately see ~400 MB, ~1 GB, ~4 GB, ~10 GB, etc.

@@ -207,6 +207,29 @@ object LlamaEngine {
 
     fun getLastLoadError(): String? = lastLoadError
 
+    fun getRecentLogBuffer(): String = buildString {
+        if (hasLatestEngine) {
+            val ring = LlamaLatestBridge.getLogRingBuffer()
+            if (ring.isNotBlank()) {
+                appendLine("[Native llama_log_set ring]")
+                appendLine(ring.trim())
+            }
+        }
+        val logcat = captureRecentLlamaLogcatError()
+        if (!logcat.isNullOrBlank()) {
+            appendLine("[Process Logcat llama]")
+            appendLine(logcat.trim())
+        }
+    }.trim()
+
+    fun computeEmbedding(text: String): FloatArray? {
+        if (!isLibraryLoaded || !activeIsEmbedding || text.isBlank()) return null
+        if (activeEngine == ResolvedEngine.LATEST) {
+            return LlamaLatestBridge.computeEmbedding(text)
+        }
+        return null
+    }
+
     fun verifyGgufMagic(file: File): Boolean {
         if (!file.exists() || !file.isFile || file.length() < 16L) return false
         return runCatching {
@@ -227,7 +250,30 @@ object LlamaEngine {
 
     fun optimalThreads(): Int {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        return min(4, max(1, cores / 2))
+        return min(6, max(2, cores / 2))
+    }
+
+    fun optimalThreads(
+        profile: com.example.domain.model.HardwareProfile,
+        powerMode: com.example.domain.model.PowerMode,
+        configuredThreads: Int = 0,
+    ): Int {
+        val (decodeThreads, prefillThreads) = com.example.core.hardware.RamBudgetCalculator.computeThreadPolicy(profile, powerMode)
+        if (configuredThreads in 1..8) {
+            val thermalFactor = when (profile.thermalLevel) {
+                com.example.domain.model.ThermalLevel.NOMINAL -> 1.0f
+                com.example.domain.model.ThermalLevel.MODERATE -> 0.85f
+                com.example.domain.model.ThermalLevel.SEVERE -> 0.65f
+                com.example.domain.model.ThermalLevel.CRITICAL -> 0.50f
+            }
+            return (configuredThreads * thermalFactor).toInt().coerceIn(1, 8)
+        }
+        val autoTarget = when (powerMode) {
+            com.example.domain.model.PowerMode.TURBO -> prefillThreads
+            com.example.domain.model.PowerMode.BALANCED -> max(decodeThreads, min(prefillThreads, profile.perfCores + 2))
+            com.example.domain.model.PowerMode.BATTERY_SAVER -> decodeThreads
+        }
+        return autoTarget.coerceIn(1, 8)
     }
 
     fun recommendedMaxCtx(totalRamBytes: Long, freeRamBytes: Long = 0L): Int {
@@ -302,6 +348,8 @@ object LlamaEngine {
         modelPath: String,
         nCtx: Int = 2048,
         nThreads: Int = optimalThreads(),
+        nBatch: Int = 256,
+        nGpuLayers: Int = 0,
         useMmap: Boolean = true,
         useVulkanGpu: Boolean = false,
         flashAttn: Boolean = false,
@@ -311,6 +359,10 @@ object LlamaEngine {
     ): Int {
         if (!isLibraryLoaded) return STATUS_NOT_LOADED
         val f = File(modelPath)
+        if (!verifyGgufMagic(f)) {
+            lastLoadError = "File is not a valid GGUF model (missing GGUF magic header). Non-GGUF models (ONNX, TFLite, Safetensors) must be routed to their respective engine runtimes."
+            return STATUS_UNSUPPORTED_MODEL
+        }
 
         // Universal GGUF Pre-Flight Metadata Parser (Smart Route) BEFORE calling native code.
         val preflight: GgufPreflightReport = GgufHeaderParser.inspectForSmartRoute(
@@ -365,8 +417,17 @@ object LlamaEngine {
             else -> min(4096, modelMaxCtx)
         }
         val cappedCtx = nCtx.coerceIn(512, roleCtxCap)
-        val cappedThreads = nThreads.coerceIn(1, 6)
+        val cappedThreads = nThreads.coerceIn(1, 8)
+        val cappedBatch = nBatch.coerceIn(64, min(1024, cappedCtx))
+        val cappedGpuLayers = if (useVulkanGpu) nGpuLayers.coerceIn(0, 99) else 0
         val derivedStops = parsedMeta?.stopSequences?.takeIf { it.isNotEmpty() } ?: DEFAULT_STOP_SEQUENCES
+        if (!mmprojPath.isNullOrBlank()) {
+            val mf = File(mmprojPath)
+            if (!mf.exists() || !mf.isFile || !verifyGgufMagic(mf)) {
+                lastLoadError = "Companion vision projector (${mf.name}) is missing or fails GGUF header verification. Re-download the mmproj GGUF file before loading this VLM."
+                return STATUS_FILE_NOT_FOUND
+            }
+        }
         val validMmprojPath = mmprojPath?.takeIf { p ->
             p.isNotBlank() && File(p).let { mf -> mf.exists() && mf.isFile && verifyGgufMagic(mf) }
         }
@@ -431,7 +492,9 @@ object LlamaEngine {
                         isEmbedding = preflight.isEmbedding,
                         role = preflight.role,
                         nCtx = cappedCtx,
+                        nBatch = cappedBatch,
                         nThreads = cappedThreads,
+                        nGpuLayers = cappedGpuLayers,
                         useMmap = useMmap,
                         useVulkanGpu = useVulkanGpu,
                         parsedMeta = parsedMeta,
@@ -531,7 +594,9 @@ object LlamaEngine {
         isEmbedding: Boolean,
         role: GgufModelRole,
         nCtx: Int,
+        nBatch: Int,
         nThreads: Int,
+        nGpuLayers: Int,
         useMmap: Boolean,
         useVulkanGpu: Boolean,
         parsedMeta: GgufMetadata?,
@@ -543,14 +608,22 @@ object LlamaEngine {
             return STATUS_UNSUPPORTED_MODEL to (tensorCompat.reason ?: "Unsupported tensor format for bundled llama.cpp 0.5.3.")
         }
 
-        val attempts: List<Pair<Boolean, Int>> = if (useMmap) {
-            listOf(true to nCtx, false to min(nCtx, 2048))
-        } else {
-            listOf(false to nCtx)
-        }
+        val requestedGpuLayers = if (useVulkanGpu && nGpuLayers > 0) nGpuLayers.coerceIn(1, 99) else 0
+        // Multi-tier safe loading: GPU (if opt-in) -> mmap CPU -> no-mmap <= 1024 -> ultra-safe (512 ctx, 2T)
+        data class BundledAttempt(val mmap: Boolean, val ctx: Int, val threads: Int, val gpuLayers: Int, val batch: Int)
+        val attempts = buildList {
+            if (requestedGpuLayers > 0) {
+                add(BundledAttempt(useMmap, nCtx, nThreads, requestedGpuLayers, nBatch))
+            }
+            add(BundledAttempt(useMmap, nCtx, nThreads, 0, nBatch))
+            if (useMmap || nCtx > 1024) {
+                add(BundledAttempt(false, min(nCtx, 1024), nThreads, 0, min(256, min(nCtx, 1024))))
+            }
+            add(BundledAttempt(false, 512, min(2, nThreads).coerceAtLeast(1), 0, 128))
+        }.distinct()
 
         var lastNativeError: String? = null
-        for ((tryMmap, tryCtx) in attempts) {
+        for ((tryMmap, tryCtx, tryThreads, tryGpuLayers, tryBatchPref) in attempts) {
             var pfd: ParcelFileDescriptor? = null
             var detached = false
             var mmprojPfd: ParcelFileDescriptor? = null
@@ -568,14 +641,15 @@ object LlamaEngine {
                     }.getOrDefault(-1)
                 } else -1
 
+                val tryBatch = tryBatchPref.coerceIn(64, min(1024, tryCtx))
                 val params = mapOf<String, Any>(
                     "model" to Uri.fromFile(file).toString(),
                     "model_fd" to modelFd,
                     "embedding" to isEmbedding,
                     "n_ctx" to tryCtx,
-                    "n_batch" to min(256, tryCtx),
-                    "n_threads" to nThreads,
-                    "n_gpu_layers" to 0,
+                    "n_batch" to tryBatch,
+                    "n_threads" to tryThreads,
+                    "n_gpu_layers" to tryGpuLayers,
                     "use_mlock" to false,
                     "use_mmap" to tryMmap,
                     "vocab_only" to false,
@@ -590,14 +664,25 @@ object LlamaEngine {
                 if (ctx.context == 0L) {
                     runCatching { ctx.release() }
                     val logcatErr = captureRecentLlamaLogcatError()
+                    val routeHint = com.example.core.engines.ModelSlotRouter.classifyFilePath(file)
+                    val archName = parsedMeta?.architecture?.takeIf { it.isNotBlank() && it != "unknown" }
                     throw IllegalStateException(
-                        logcatErr ?: "LlamaContext returned null native handle (use_mmap=$tryMmap, n_ctx=$tryCtx, embed=$isEmbedding)",
+                        logcatErr ?: buildString {
+                            append("Bundled llama.cpp 0.5.3 could not initialize ${file.name}")
+                            if (archName != null) append(" (arch=$archName, GGUF v${parsedMeta.version})")
+                            append(" [mmap=$tryMmap, ctx=$tryCtx, T=$tryThreads, batch=$tryBatch, gpu=$tryGpuLayers]. ")
+                            if (routeHint.autoRerouted) {
+                                append(routeHint.diagnosticMessage)
+                            } else {
+                                append("If this is a newer architecture (e.g. lfm3, qwen3.5, gemma3/4), use Standard GGUF Q4_K_M or Unified NDK build.")
+                            }
+                        },
                     )
                 }
                 activeBundledContext = ctx
                 activeEngine = ResolvedEngine.BUNDLED_LEGACY
                 activeCtxSize = tryCtx
-                activeThreadsCount = nThreads
+                activeThreadsCount = tryThreads
                 activeMetadata = parsedMeta
                 activeStopSequences = derivedStops
                 activeIsEmbedding = isEmbedding
@@ -605,11 +690,11 @@ object LlamaEngine {
                 activeHasVisionProjector = mmprojFd >= 0
                 flashAttentionActive = false
                 activeBackendLabel = buildString {
-                    append(if (isEmbedding) "Bundled CPU (Embed)" else "Bundled CPU")
+                    append(if (isEmbedding) "Bundled CPU (Embed)" else if (tryGpuLayers > 0) "Bundled GPU+CPU (${tryGpuLayers}L)" else "Bundled CPU")
                     if (mmprojFd >= 0) append(" + Vision")
                     if (!tryMmap && useMmap) append(" (no-mmap/$tryCtx)")
                     if (isFallback) append(" [fallback]")
-                    if (useVulkanGpu) append(" [Vulkan→CPU]")
+                    if (requestedGpuLayers > 0 && tryGpuLayers == 0) append(" [GPU→CPU]")
                 }
                 activeModelArch = parsedMeta?.architecture?.takeIf { it.isNotBlank() && it != "unknown" }?.lowercase()
                     ?: runCatching {
@@ -625,7 +710,7 @@ object LlamaEngine {
                 if (!detached) runCatching { pfd?.close() }
                 if (!mmprojDetached) runCatching { mmprojPfd?.close() }
                 lastNativeError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                runCatching { Log.w(TAG, "Bundled load failed (use_mmap=$tryMmap, n_ctx=$tryCtx, embed=$isEmbedding): $lastNativeError") }
+                runCatching { Log.w(TAG, "Bundled load failed (use_mmap=$tryMmap, n_ctx=$tryCtx, T=$tryThreads, embed=$isEmbedding): $lastNativeError") }
             }
         }
         return STATUS_LOAD_FAILED to (lastNativeError ?: "Bundled llama.cpp failed to load ${file.name}.")
@@ -674,6 +759,7 @@ object LlamaEngine {
         minP: Float = 0.05f,
         chatTemplateOverride: ChatTemplateFormat = ChatTemplateFormat.AUTO,
         customStopSequences: List<String> = emptyList(),
+        imagePaths: List<String> = emptyList(),
         callback: LlamaStreamCallback,
     ) {
         if (!isLibraryLoaded) {
@@ -706,8 +792,28 @@ object LlamaEngine {
         val tStartNs = System.nanoTime()
         val firstTokenNs = AtomicLong(0L)
         val tokenCounter = AtomicInteger(0)
+        val prevPriority = runCatching {
+            val tid = android.os.Process.myTid()
+            val cur = android.os.Process.getThreadPriority(tid)
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            cur
+        }.getOrNull()
 
+        val unopenedPfds = mutableListOf<ParcelFileDescriptor>()
         try {
+            val detachedImageFds = mutableListOf<Int>()
+            if (activeHasVisionProjector && imagePaths.isNotEmpty()) {
+                for (path in imagePaths) {
+                    val imgFile = File(path)
+                    if (imgFile.exists() && imgFile.isFile && imgFile.length() > 0L) {
+                        val pfd = ParcelFileDescriptor.open(imgFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                        unopenedPfds.add(pfd)
+                        detachedImageFds.add(pfd.detachFd())
+                        unopenedPfds.remove(pfd)
+                    }
+                }
+            }
+
             val formattedPrompt = formatChatPrompt(ctx, systemPrompt, history, prompt, chatTemplateOverride)
             val mergedStops = LinkedHashSet<String>().apply {
                 addAll(customStopSequences)
@@ -726,25 +832,28 @@ object LlamaEngine {
                 }
             }
 
-            val completionParams = mapOf<String, Any>(
-                "prompt" to formattedPrompt,
-                "grammar" to "",
-                "temperature" to temperature.toDouble().coerceIn(0.05, 1.5),
-                "top_p" to topP.toDouble().coerceIn(0.1, 1.0),
-                "top_k" to topK.coerceIn(1, 100),
-                "min_p" to minP.toDouble().coerceIn(0.0, 0.5),
-                "penalty_last_n" to 64,
-                "penalty_repeat" to repeatPenalty.toDouble().coerceIn(1.0, 1.5),
-                "penalty_freq" to 0.0,
-                "penalty_present" to 0.0,
-                "penalize_nl" to false,
-                "n_predict" to maxTokens.coerceIn(1, activeCtxSize.coerceAtLeast(512)),
-                "n_threads" to activeThreadsCount.coerceAtLeast(1),
-                "seed" to -1,
-                "ignore_eos" to false,
-                "stop" to mergedStops,
-                "emit_partial_completion" to true,
-            )
+            val completionParams = buildMap<String, Any> {
+                put("prompt", formattedPrompt)
+                put("grammar", "")
+                put("temperature", temperature.toDouble().coerceIn(0.05, 1.5))
+                put("top_p", topP.toDouble().coerceIn(0.1, 1.0))
+                put("top_k", topK.coerceIn(1, 100))
+                put("min_p", minP.toDouble().coerceIn(0.0, 0.5))
+                put("penalty_last_n", 64)
+                put("penalty_repeat", repeatPenalty.toDouble().coerceIn(1.0, 1.5))
+                put("penalty_freq", 0.0)
+                put("penalty_present", 0.0)
+                put("penalize_nl", false)
+                put("n_predict", maxTokens.coerceIn(1, activeCtxSize.coerceAtLeast(512)))
+                put("n_threads", activeThreadsCount.coerceAtLeast(1))
+                put("seed", -1)
+                put("ignore_eos", false)
+                put("stop", mergedStops)
+                put("emit_partial_completion", true)
+                if (detachedImageFds.isNotEmpty()) {
+                    put("image_fds", detachedImageFds)
+                }
+            }
 
             val result = ctx.completion(completionParams)
             val err = result["error"] as? String
@@ -777,7 +886,11 @@ object LlamaEngine {
                 callback.onComplete()
             }
         } finally {
+            unopenedPfds.forEach { runCatching { it.close() } }
             runCatching { ctx.setTokenCallback {} }
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
     }
 

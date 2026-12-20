@@ -203,8 +203,12 @@ fun MemoryPolicyAndGuardrailCard(
 fun MultiModelSlotsCard(
     snapshot: MultiModelSlotSnapshot,
     installedModels: List<InstalledModelEntity>,
+    useSystemDefaultTts: Boolean = false,
+    useSystemDefaultStt: Boolean = false,
     onAssignSlot: (ModelSlot, InstalledModelEntity) -> Unit,
     onUnloadSlot: (ModelSlot) -> Unit,
+    onToggleUseSystemDefaultTts: (Boolean) -> Unit = {},
+    onToggleUseSystemDefaultStt: (Boolean) -> Unit = {},
 ) {
     val colors = VaultTheme.colors
     var pickingForSlot by remember { mutableStateOf<ModelSlot?>(null) }
@@ -316,6 +320,66 @@ fun MultiModelSlotsCard(
                     }
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Use System Default TTS", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                Text(
+                    text = if (useSystemDefaultTts) {
+                        "Opt-in ON — uses device TextToSpeech instead of offline ONNX voice."
+                    } else {
+                        "OFF — strictly runs your assigned offline Piper/Kokoro ONNX voice."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedCaption,
+                )
+            }
+            Switch(
+                checked = useSystemDefaultTts,
+                onCheckedChange = onToggleUseSystemDefaultTts,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.actionFg,
+                    checkedTrackColor = colors.actionBg,
+                    uncheckedTrackColor = colors.sandSurface,
+                ),
+                modifier = Modifier.testTag("use_system_default_tts_switch"),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Use System Default STT", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                Text(
+                    text = if (useSystemDefaultStt) {
+                        "Opt-in ON — uses Android SpeechRecognizer instead of offline AudioRecord."
+                    } else {
+                        "OFF — captures 16 kHz PCM via AudioRecord into local STT weights."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedCaption,
+                )
+            }
+            Switch(
+                checked = useSystemDefaultStt,
+                onCheckedChange = onToggleUseSystemDefaultStt,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.actionFg,
+                    checkedTrackColor = colors.actionBg,
+                    uncheckedTrackColor = colors.sandSurface,
+                ),
+                modifier = Modifier.testTag("use_system_default_stt_switch"),
+            )
         }
     }
 

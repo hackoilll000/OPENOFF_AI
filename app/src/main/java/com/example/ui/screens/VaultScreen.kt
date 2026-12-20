@@ -37,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.engines.CompanionPreflightReport
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.data.hub.GgufHeaderParser
 import com.example.data.hub.ModelMetadataParser
@@ -69,6 +70,8 @@ fun VaultScreen(
     vaultLocked: Boolean,
     inferenceConfig: InferenceConfig,
     recommendedMaxCtx: Int,
+    preflightReports: Map<String, CompanionPreflightReport> = emptyMap(),
+    onRepairCompanions: (InstalledModelEntity) -> Unit = {},
     onToggleVault: () -> Unit,
     onLoadModel: (InstalledModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
@@ -228,11 +231,39 @@ fun VaultScreen(
                             }
                         }
 
-                        if (hasPairedMmproj) {
+                        val preflight = preflightReports[model.id]
+                        if (preflight != null && preflight.missingRequired.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                onClick = { onRepairCompanions(model) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.riskBg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("vault_fix_companions_${model.id}"),
+                            ) {
+                                Text(
+                                    text = "Missing Config (${preflight.missingRequired.joinToString(", ") { it.expectedFileName }}) — Tap to Download Missing Config",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.riskFg,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                )
+                            }
+                        } else if (hasPairedMmproj) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Surface(shape = RoundedCornerShape(8.dp), color = colors.optimalBg) {
                                 Text(
                                     text = "Vision + Projector auto-paired (mmproj attached automatically on load)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.optimalFg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        } else if (preflight != null && preflight.requirements.any { it.required && it.isPresent }) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(shape = RoundedCornerShape(8.dp), color = colors.optimalBg) {
+                                Text(
+                                    text = "Bundle Verified (${preflight.requirements.filter { it.isPresent }.joinToString(" + ") { it.expectedFileName }})",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                     color = colors.optimalFg,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

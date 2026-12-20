@@ -102,10 +102,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.platform.LocalView
+import com.example.core.audio.SpeechCaptureState
 import com.example.core.engines.ModelSlotRouter
 import com.example.core.feedback.FeedbackController
 import com.example.core.performance.LocalUiPerformanceProfile
+import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.MessageStyle
 import com.example.domain.model.ModelSlot
 import com.example.domain.model.MultiModelSlotSnapshot
@@ -144,6 +147,10 @@ fun ChatScreen(
     installedModels: List<InstalledModelEntity>,
     activeModelId: String?,
     multiModelSlots: MultiModelSlotSnapshot = MultiModelSlotSnapshot(),
+    speechCaptureState: SpeechCaptureState = SpeechCaptureState(),
+    voiceErrorBanner: String? = null,
+    useSystemDefaultTts: Boolean = false,
+    useSystemDefaultStt: Boolean = false,
     vaultLocked: Boolean,
     thinkingMode: Boolean,
     inferenceConfig: InferenceConfig,
@@ -168,6 +175,10 @@ fun ChatScreen(
     onConsumeSharedText: () -> Unit = {},
     onConsumeQuickVoice: () -> Unit = {},
     onPrepareVoiceCapture: () -> Unit = {},
+    onToggleOfflineVoice: (() -> Unit) -> Unit = { fallback -> fallback() },
+    onStopOfflineVoice: () -> Unit = {},
+    onClearVoiceTranscript: () -> Unit = {},
+    onDismissVoiceError: () -> Unit = {},
     onRegenerateLast: () -> Unit,
     onEditMessage: (ChatMessage, String) -> Unit,
     onAttachImage: (String?) -> Unit,
@@ -221,6 +232,15 @@ fun ChatScreen(
         if (uri != null) onAttachImage(uri.toString())
     }
 
+    // Inject completed offline STT transcript into draft
+    LaunchedEffect(speechCaptureState.transcriptEvent) {
+        val spoken = speechCaptureState.transcriptEvent
+        if (!spoken.isNullOrBlank()) {
+            draft = if (draft.isBlank()) spoken else "$draft $spoken"
+            onClearVoiceTranscript()
+        }
+    }
+
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -232,13 +252,23 @@ fun ChatScreen(
         }
     }
 
-    fun launchVoiceCapture() {
-        onPrepareVoiceCapture()
+    fun launchSystemRecognizerFallback() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak offline prompt")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak prompt")
         }
         runCatching { speechLauncher.launch(intent) }
+    }
+
+    fun launchVoiceCapture() {
+        onPrepareVoiceCapture()
+        if (useSystemDefaultStt) {
+            launchSystemRecognizerFallback()
+        } else {
+            onToggleOfflineVoice {
+                launchSystemRecognizerFallback()
+            }
+        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -265,12 +295,13 @@ fun ChatScreen(
             total == 0 || lastVisible >= total - 2
         }
     }
-    LaunchedEffect(messages.size) {
+    LaunchedEffect(messages.size, chatState.isGenerating) {
         val total = messages.size + if (chatState.isGenerating) 1 else 0
         if (total > 0 && isNearBottom) listState.animateScrollToItem(total - 1)
     }
-    LaunchedEffect(chatState.liveTokenCount) {
-        if (chatState.isGenerating && isNearBottom) {
+    val scrollTick = chatState.liveTokenCount / 3
+    LaunchedEffect(scrollTick) {
+        if (chatState.isGenerating && isNearBottom && scrollTick > 0) {
             val total = messages.size + 1
             if (total > 0) listState.scrollToItem(total - 1, scrollOffset = 100_000)
         }
@@ -459,7 +490,16 @@ fun ChatScreen(
                 else -> "Engine Unavailable"
             }
             val rssSuffix = if (liveMetrics.rssMb > 0) " · ${liveMetrics.rssMb} MB" else ""
-            val voiceHint = if (multiModelSlots.ttsSlot.assignedModelId != null) " · TTS" else ""
+            val ttsBadge = when {
+                useSystemDefaultTts -> " · TTS: System"
+                multiModelSlots.ttsSlot.assignedModelId != null -> " · TTS: Offline"
+                else -> ""
+            }
+            val sttBadge = when {
+                useSystemDefaultStt -> " · STT: System"
+                multiModelSlots.sttSlot.assignedModelId != null -> " · STT: Offline"
+                else -> ""
+            }
             val isActive = chatState.isGenerating || chatState.isModelLoading
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -480,7 +520,7 @@ fun ChatScreen(
                         dotSize = 7.dp,
                     )
                     AnimatedContent(
-                        targetState = "${activeModel.displayName} · ${activeModel.quantLabel} · $statusState$rssSuffix$voiceHint",
+                        targetState = "${activeModel.displayName} · ${activeModel.quantLabel} · $statusState$rssSuffix$ttsBadge$sttBadge",
                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
                         label = "status_pill_text",
                     ) { labelText ->
@@ -764,6 +804,100 @@ fun ChatScreen(
             }
         }
 
+        // Visible Offline TTS / STT Diagnostic Error Banner (never silent fallback)
+        val activeVoiceError = voiceErrorBanner ?: speechCaptureState.error
+        if (!activeVoiceError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.blockedBg,
+                border = BorderStroke(1.dp, colors.blockedFg.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .testTag("voice_error_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = activeVoiceError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.blockedFg,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismissVoiceError) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Dismiss voice error",
+                            tint = colors.blockedFg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live 16kHz Offline AudioRecord Waveform & Stop Strip
+        if (speechCaptureState.isRecording || speechCaptureState.isTranscribing) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.card,
+                border = BorderStroke(1.dp, colors.actionBg.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .testTag("offline_voice_recording_bar"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (speechCaptureState.isTranscribing) {
+                                "Transcribing via ${speechCaptureState.activeEngineLabel}…"
+                            } else {
+                                "Listening 16kHz PCM (${speechCaptureState.durationMs / 1000L}s) · ${speechCaptureState.activeEngineLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (speechCaptureState.isTranscribing) {
+                            LinearProgressIndicator(
+                                color = colors.actionBg,
+                                trackColor = colors.sandSurface,
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { (speechCaptureState.rmsLevel * 4f).coerceIn(0.05f, 1f) },
+                                color = colors.optimalFg,
+                                trackColor = colors.sandSurface,
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                            )
+                        }
+                    }
+                    if (speechCaptureState.isRecording) {
+                        IconButton(
+                            onClick = onStopOfflineVoice,
+                            modifier = Modifier.testTag("stop_offline_voice_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop recording and transcribe",
+                                tint = colors.riskFg,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Minimal Editorial Composer
         Surface(
             color = colors.card,
@@ -813,18 +947,22 @@ fun ChatScreen(
 
                 IconButton(
                     onClick = {
-                        val hasPerm = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasPerm) launchVoiceCapture() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        if (speechCaptureState.isRecording) {
+                            onStopOfflineVoice()
+                        } else {
+                            val hasPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) launchVoiceCapture() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
                     modifier = Modifier.testTag("chat_voice_btn"),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Mic,
+                        imageVector = if (speechCaptureState.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
                         contentDescription = stringResource(id = R.string.cd_voice_input),
-                        tint = colors.slateSecondary,
+                        tint = if (speechCaptureState.isRecording) colors.riskFg else colors.slateSecondary,
                     )
                 }
 

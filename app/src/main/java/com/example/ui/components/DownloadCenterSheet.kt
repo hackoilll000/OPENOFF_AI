@@ -396,8 +396,9 @@ fun formatDownloadStatusLine(task: DownloadTaskState): String {
         DownloadStatus.CONNECTING -> "Connecting to Hugging Face CDN…"
         DownloadStatus.DOWNLOADING -> {
             val eta = if (task.etaSeconds >= 0L) " · ETA ${formatEta(task.etaSeconds)}" else ""
+            val streams = if (task.parallelStreams > 1) " · ${task.parallelStreams}x" else ""
             val speed = if (speedMb > 0.05) String.format(Locale.US, " · %.1f MB/s", speedMb) else ""
-            if (pct.isNotEmpty()) "$pct · $down / $total$speed$eta" else "$down downloaded$speed"
+            if (pct.isNotEmpty()) "$pct · $down / $total$speed$streams$eta" else "$down downloaded$speed$streams"
         }
         DownloadStatus.VERIFYING -> "Verifying SHA-256 integrity…"
         DownloadStatus.PAUSED -> if (pct.isNotEmpty()) "Paused at $pct ($down / $total)" else "Paused ($down)"

@@ -25,11 +25,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -55,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.engines.CompanionPreflightReport
+import com.example.core.engines.CompanionRequirement
 import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.domain.model.CompatibilityBadge
@@ -640,3 +646,170 @@ fun InlineErrorActionCard(
         }
     }
 }
+
+@Composable
+fun CompanionPreflightDialog(
+    report: CompanionPreflightReport,
+    onDownloadMissing: () -> Unit,
+    onAttachLocal: (CompanionRequirement) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VaultTheme.colors
+    val firstMissing = report.missingRequired.firstOrNull() ?: report.requirements.firstOrNull()
+    val hasDownloadable = report.missingRequired.any { !it.remoteDownloadUrl.isNullOrBlank() } ||
+        report.model.repoId.contains('/')
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.testTag("preflight_dialog"),
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = colors.riskFg,
+            )
+        },
+        title = {
+            Text(
+                text = "Missing Companion Files",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.inkPrimary,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = report.model.displayName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkPrimary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = colors.actionBg) {
+                        Text(
+                            text = report.detectedCategory.badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.actionFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(999.dp), color = colors.sandSurface) {
+                        Text(
+                            text = report.detectedFormat.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = report.summaryMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.slateSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.sandSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Bundle folder: models/${report.bundleDir.name}/",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedCaption,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        report.requirements.forEach { req ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (req.isPresent) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                    contentDescription = if (req.isPresent) "Present" else "Missing",
+                                    tint = if (req.isPresent) colors.optimalFg else if (req.required) colors.blockedFg else colors.mutedCaption,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = req.displayName,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = req.targetRelativePath,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (req.isPresent) colors.optimalFg else colors.mutedCaption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (req.isPresent) colors.optimalBg else if (req.required) colors.blockedBg else colors.card,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            req.isPresent -> "Present"
+                                            req.required -> "Required"
+                                            else -> "Optional"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (req.isPresent) colors.optimalFg else if (req.required) colors.blockedFg else colors.mutedCaption,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (firstMissing != null) {
+                    GunmetalOutlinedButton(
+                        text = "Attach Local File",
+                        onClick = { onAttachLocal(firstMissing) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("preflight_attach_local_btn"),
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("preflight_dismiss_btn"),
+            ) {
+                Text("Cancel", color = colors.inkPrimary)
+            }
+        },
+        confirmButton = {
+            GunmetalButton(
+                text = if (report.missingRequired.size > 1) "Download All Missing Files (${report.missingRequired.size})" else "Download Missing File",
+                enabled = hasDownloadable && report.missingRequired.isNotEmpty(),
+                onClick = onDownloadMissing,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                modifier = Modifier.testTag("preflight_download_missing_btn"),
+            )
+        },
+    )
+}
+

@@ -40,9 +40,11 @@ class ModelDownloadWorker(
         val expectedSha = inputData.getString(KEY_SHA256)
 
         val modelsDir = File(applicationContext.filesDir, "models").apply { mkdirs() }
-        val safeName = "${repoId.replace('/', '_')}__${fileName}".replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val partFile = File(modelsDir, "$safeName.part")
-        val finalFile = File(modelsDir, safeName)
+        val repoSafe = repoId.replace('/', '_').replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "model" }
+        val cleanFileName = fileName.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val bundleDir = File(modelsDir, repoSafe).apply { mkdirs() }
+        val partFile = File(bundleDir, "$cleanFileName.part")
+        val finalFile = File(bundleDir, cleanFileName)
 
         val client = OkHttpClient.Builder()
             .connectTimeout(25, TimeUnit.SECONDS)
@@ -75,7 +77,7 @@ class ModelDownloadWorker(
                 val body = resp.body ?: return Result.retry()
                 FileOutputStream(partFile, isResumed).use { out ->
                     body.byteStream().use { ins ->
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(256 * 1024)
                         while (true) {
                             val n = ins.read(buf)
                             if (n == -1) break
@@ -100,14 +102,25 @@ class ModelDownloadWorker(
                 partFile.delete()
             }
 
-            // If .onnx, attempt sibling .onnx.json download opportunistically
+            // If .onnx, attempt sibling .onnx.json / tokens.txt / config.json downloads safely (preserving query strings)
             if (fileName.endsWith(".onnx", ignoreCase = true)) {
-                runCatching {
-                    val sidecarReq = Request.Builder().url("$downloadUrl.json").build()
-                    client.newCall(sidecarReq).execute().use { scResp ->
-                        if (scResp.isSuccessful) {
-                            scResp.body?.bytes()?.let { bytes ->
-                                File("${finalFile.absolutePath}.json").writeBytes(bytes)
+                val companions = listOf(
+                    ModelDownloadManager.buildCompanionUrl(downloadUrl, appendExtension = ".json") to File("${finalFile.absolutePath}.json"),
+                    ModelDownloadManager.buildCompanionUrl(downloadUrl, siblingFile = "tokens.txt") to File(finalFile.parentFile, "${finalFile.nameWithoutExtension}.tokens.txt"),
+                    ModelDownloadManager.buildCompanionUrl(downloadUrl, siblingFile = "config.json") to File(finalFile.parentFile, "config.json"),
+                )
+                for ((url, target) in companions) {
+                    runCatching {
+                        val sidecarReq = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "LocalVault/1.3 (Android; WorkManager)")
+                            .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
+                            .build()
+                        client.newCall(sidecarReq).execute().use { scResp ->
+                            if (scResp.isSuccessful) {
+                                scResp.body?.bytes()?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                                    target.writeBytes(bytes)
+                                }
                             }
                         }
                     }

@@ -15,17 +15,46 @@ import com.example.R
 /**
  * Minimal Play-Policy compliant `dataSync` Foreground Service keeping resumable
  * Hugging Face model downloads alive when the user switches apps or locks screen.
+ * Compliant with Android 15 (SDK 35) foreground service start timing requirements.
  */
 class ModelDownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        // Requirement 1: Immediately call startForeground in onCreate to prevent ForegroundServiceDidNotStartInTimeException
+        val initialNotif = buildNotification(getString(R.string.download_channel_name), "Initializing download service…", -1, null)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, initialNotif)
+            }
+        } catch (_: Throwable) {
+            // Fallback
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_UPDATE
+        ensureChannel()
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.download_channel_name)
+        val detail = intent?.getStringExtra(EXTRA_DETAIL) ?: "Preparing download…"
+        val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
         val taskId = intent?.getStringExtra(EXTRA_TASK_ID)
+
+        val notif = buildNotification(title, detail, progress, taskId)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        } catch (_: Throwable) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val action = intent?.action ?: ACTION_UPDATE
         when (action) {
             ACTION_PAUSE -> {
                 DownloadActionBridge.onPause?.invoke(taskId)
@@ -46,22 +75,6 @@ class ModelDownloadService : Service() {
             }
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: getString(R.string.download_channel_name)
-        val detail = intent?.getStringExtra(EXTRA_DETAIL) ?: "Preparing download…"
-        val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
-
-        val notif = buildNotification(title, detail, progress, taskId)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                startForeground(NOTIFICATION_ID, notif)
-            }
-        } catch (_: Throwable) {
-            // Android 12+/MIUI may restrict foreground service elevation; download coroutine continues in-app.
-            stopSelf()
-            return START_NOT_STICKY
-        }
         return START_NOT_STICKY
     }
 
@@ -145,11 +158,8 @@ class ModelDownloadService : Service() {
                 if (taskId != null) putExtra(EXTRA_TASK_ID, taskId)
             }
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                // Requirement 3: Use startService to prevent auto-starting service crashes on app launch when no active download is queued
+                context.startService(intent)
             }
         }
 

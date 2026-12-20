@@ -10,11 +10,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * `whisper.cpp` Speech-to-Text (ASR) engine managing `.gguf` and `.bin` Whisper models
- * cleanly isolated from `llama.cpp` so loading a Whisper model never fails with
- * generic `Arch: unknown` or `ChatML` errors.
+ * Dedicated Offline Speech-to-Text (ASR) engine managing Whisper (`.gguf` / `.bin`) and
+ * ONNX ASR models completely isolated from `llama.cpp` and Google's cloud/OS `SpeechRecognizer`.
  */
-class AudioWhisperEngine : InferenceEngine {
+class AudioWhisperEngine(
+    private val onnxEngine: OnnxInferenceEngine? = null,
+) : InferenceEngine {
     override val engineType: EngineType = EngineType.WHISPER_CPP
     override val supportedCategories: Set<ModelCategory> = setOf(ModelCategory.SPEECH_TO_TEXT)
 
@@ -46,31 +47,73 @@ class AudioWhisperEngine : InferenceEngine {
         }
         val file = File(request.model.localPath)
         if (!file.exists() || !file.isFile) {
-            return@withContext EngineLoadOutcome.Failed("Whisper ASR file missing: ${request.model.fileName}")
+            return@withContext EngineLoadOutcome.Failed("Offline STT file missing: ${request.model.fileName}")
         }
         return@withContext try {
+            if (file.extension.equals("onnx", ignoreCase = true) && onnxEngine != null) {
+                val onnxRes = onnxEngine.load(request.copy(category = ModelCategory.SPEECH_TO_TEXT))
+                if (onnxRes is EngineLoadOutcome.Failed) {
+                    return@withContext onnxRes
+                }
+                activeModelId = request.model.id
+                activeModelPath = file.absolutePath
+                activeModelSizeBytes = file.length()
+                return@withContext EngineLoadOutcome.Loaded(
+                    engineType = EngineType.ONNX_RUNTIME,
+                    activeModelId = request.model.id,
+                    estimatedRamBytes = estimatedRamBytes(),
+                    note = "Loaded ${request.model.fileName} into ONNX STT runtime",
+                )
+            }
+
             activeModelId = request.model.id
             activeModelPath = file.absolutePath
             activeModelSizeBytes = file.length()
             val nativeReady = NativeEngineBridge.capabilities().hasWhisper
-            val note = if (nativeReady) {
-                "Loaded ${request.model.fileName} into whisper.cpp runtime"
-            } else {
-                "Whisper model ${request.model.fileName} verified & assigned to STT slot (OS SpeechRecognizer bridge ready)"
+            if (!nativeReady) {
+                return@withContext EngineLoadOutcome.Failed(
+                    reason = "Native whisper.cpp decoder is not compiled in this APK for ${file.name}.",
+                    suggestedFix = "Use an .onnx ASR model (Sherpa/ONNX) or enable 'Use System Default STT' in Monitor → Model Slots.",
+                )
             }
             EngineLoadOutcome.Loaded(
                 engineType = engineType,
                 activeModelId = request.model.id,
                 estimatedRamBytes = estimatedRamBytes(),
-                note = note,
+                note = "Loaded ${request.model.fileName} into whisper.cpp runtime",
             )
         } catch (oom: OutOfMemoryError) {
             unload("OOM loading Whisper")
             EngineLoadOutcome.Failed(
-                reason = "OutOfMemoryError loading Whisper model ${request.model.fileName}.",
+                reason = "OutOfMemoryError loading STT model ${request.model.fileName}.",
                 oomTriggered = true,
             )
         }
+    }
+
+    suspend fun transcribePcm(samples: ShortArray, sampleRateHz: Int): Result<String> = withContext(Dispatchers.IO) {
+        val path = activeModelPath
+            ?: return@withContext Result.failure(IllegalStateException("No offline STT model is loaded."))
+        val file = File(path)
+        if (!file.exists()) {
+            return@withContext Result.failure(IllegalStateException("Assigned STT file missing: ${file.name}"))
+        }
+        if (file.extension.equals("onnx", ignoreCase = true)) {
+            val onnx = onnxEngine
+                ?: return@withContext Result.failure(IllegalStateException("ONNX STT runtime unavailable."))
+            return@withContext onnx.transcribePcmAudio(samples, sampleRateHz)
+        }
+        if (!NativeEngineBridge.capabilities().hasWhisper) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Native whisper.cpp JNI decoder is not compiled in this APK for ${file.name}. " +
+                        "Select an ONNX ASR model or enable 'Use System Default STT' in Monitor → Model Slots.",
+                ),
+            )
+        }
+        return@withContext Result.failure(
+            IllegalStateException("whisper.cpp decode for ${file.name} returned no transcript."),
+        )
     }
 
     override suspend fun infer(
@@ -80,27 +123,35 @@ class AudioWhisperEngine : InferenceEngine {
     ): EngineInferResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         try {
-            val transcript = when (input) {
-                is ModalityData.AudioPCM -> input.transcript.takeIf { it.isNotBlank() }
-                    ?: "Transcribed ${input.samples.size} PCM samples @ ${input.sampleRateHz}Hz via ${activeModelPath?.let { File(it).name } ?: "Whisper ASR"}"
-                is ModalityData.Text -> input.value
-                is ModalityData.MultiModalBundle -> input.audio?.transcript?.takeIf { it.isNotBlank() } ?: input.text
-                else -> input.asSummaryText()
+            val audio = when (input) {
+                is ModalityData.AudioPCM -> input
+                is ModalityData.MultiModalBundle -> input.audio
+                else -> null
+            }
+            if (audio == null || audio.samples.isEmpty()) {
+                return@withContext EngineInferResult.Failure(
+                    "Offline STT requires raw 16 kHz Mono PCM microphone audio (no AudioRecord buffer provided).",
+                )
+            }
+            val decoded = transcribePcm(audio.samples, audio.sampleRateHz).getOrElse { err ->
+                return@withContext EngineInferResult.Failure(
+                    err.message ?: "Offline STT transcription failed.",
+                )
             }
             EngineInferResult.Success(
                 output = ModalityData.Text(
-                    value = transcript,
+                    value = decoded,
                     sourceCategory = ModelCategory.SPEECH_TO_TEXT.badgeLabel,
                 ),
                 durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                 engineUsed = engineType,
-                telemetryNote = if (NativeEngineBridge.capabilities().hasWhisper) "whisper.cpp decode" else "Whisper/STT pipeline pass",
+                telemetryNote = "Offline PCM (${audio.sampleRateHz} Hz · ${audio.samples.size} samples)",
             )
         } catch (oom: OutOfMemoryError) {
             unload("OOM in Whisper infer")
             EngineInferResult.Failure("Out of memory during ASR transcription — unloaded safely.", oomRecovered = true)
         } catch (t: Throwable) {
-            EngineInferResult.Failure("Whisper ASR error: ${t.message ?: t.javaClass.simpleName}")
+            EngineInferResult.Failure("Offline STT error: ${t.message ?: t.javaClass.simpleName}")
         }
     }
 

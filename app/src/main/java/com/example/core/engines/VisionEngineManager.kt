@@ -80,7 +80,6 @@ class VisionEngineManager {
             residency = if (isAttachedInLlama) EngineResidencyState.ACTIVE_IN_RAM else EngineResidencyState.IDLE_LAZY,
             estimatedRamBytes = estBytes,
             statusDetail = detail,
-            lastUsedEpochMs = if (isAttachedInLlama) System.currentTimeMillis() else 0L,
         )
     }
 

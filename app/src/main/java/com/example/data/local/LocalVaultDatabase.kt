@@ -148,7 +148,9 @@ abstract class LocalVaultDatabase : RoomDatabase() {
                     context.applicationContext,
                     LocalVaultDatabase::class.java,
                     "localvault_encrypted.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration()
+                    .build().also { INSTANCE = it }
             }
     }
 }

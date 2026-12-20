@@ -398,6 +398,8 @@ class PipelineManager(
                 useMmap = true,
                 disableGuardrail = MemoryPolicyManager.disableRamGuardrail.value,
             )
+            val (decT, preT) = RamBudgetCalculator.computeThreadPolicy(profile, com.example.domain.model.PowerMode.BALANCED)
+            val stepThreads = maxOf(decT, preT).coerceIn(1, 8)
             when (
                 val loadRes = engine.load(
                     EngineLoadRequest(
@@ -406,6 +408,7 @@ class PipelineManager(
                         useMmap = true,
                         bypassGuardrail = MemoryPolicyManager.disableRamGuardrail.value,
                         nCtx = guard.adjustedCtx,
+                        nThreads = stepThreads,
                         guardrailDecision = guard,
                     ),
                 )

@@ -9,12 +9,27 @@ import java.util.Locale
 
 /**
  * LocalVault application class with a strictly offline local crash-log recorder.
+ * Clears stale pending download states and crash locks on startup.
  * Zero analytics, zero crash-reporting SDKs, zero network transmission.
  */
 class LocalVaultApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        
+        // Requirement 4: Clear any stale crash/pending-download state on startup so app launches reliably
+        runCatching {
+            val modelsDir = File(filesDir, "models")
+            if (modelsDir.exists() && modelsDir.isDirectory) {
+                modelsDir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".part", ignoreCase = true) || f.name.endsWith(".chunks", ignoreCase = true)) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
+            File(filesDir, CRASH_LOG_FILE).takeIf { it.exists() }?.delete()
+        }
+
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {

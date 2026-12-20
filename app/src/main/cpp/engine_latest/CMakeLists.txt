@@ -26,6 +26,9 @@ set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 
 option(LOCALVAULT_ENABLE_VULKAN "Enable Vulkan GPU offload in Latest engine" OFF)
+option(LOCALVAULT_ENABLE_MULTIMODAL "Enable clip/mtmd vision projector support" ON)
+option(LOCALVAULT_ENABLE_WHISPER "Enable optional whisper.cpp offline STT linkage" OFF)
+option(LOCALVAULT_ENABLE_SHERPA_ONNX "Enable optional Sherpa-ONNX linkage" OFF)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
@@ -67,6 +70,7 @@ target_compile_options(llama_latest PRIVATE
     -Wno-unused-parameter
     -ffunction-sections
     -fdata-sections
+    $<$<STREQUAL:${ANDROID_ABI},arm64-v8a>:-march=armv8-a+fp+simd>
 )
 
 if(LOCALVAULT_ENABLE_VULKAN)

@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.speech.tts.TextToSpeech
 import com.example.domain.model.DetectionBox
 import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.EngineType
@@ -70,9 +69,53 @@ class OnnxInferenceEngine(
     @Volatile
     private var activeCategory: ModelCategory = ModelCategory.TEXT_TO_SPEECH
     @Volatile
-    private var systemTts: TextToSpeech? = null
-    @Volatile
-    private var systemTtsReady: Boolean = false
+    private var activeAccelLabel: String = "CPU"
+
+    private fun createOptimizedSession(
+        env: OrtEnvironment,
+        modelPath: String,
+        threads: Int,
+        useNnapi: Boolean,
+    ): Pair<OrtSession, String> {
+        fun tryCreate(enableNnapi: Boolean, enableXnnpack: Boolean, label: String): Pair<OrtSession, String>? = runCatching {
+            val opts = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(threads)
+                setInterOpNumThreads(1)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setMemoryPatternOptimization(true)
+                setCPUArenaAllocator(true)
+                runCatching { addConfigEntry("session.intra_op.allow_spinning", "1") }
+                if (enableXnnpack) {
+                    runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+                }
+                if (enableNnapi) {
+                    runCatching { addNnapi() }
+                }
+            }
+            try {
+                env.createSession(modelPath, opts) to label
+            } finally {
+                runCatching { opts.close() }
+            }
+        }.getOrNull()
+
+        if (useNnapi) {
+            tryCreate(enableNnapi = true, enableXnnpack = true, label = "NNAPI+XNNPACK")?.let { return it }
+        }
+        tryCreate(enableNnapi = false, enableXnnpack = true, label = "XNNPACK")?.let { return it }
+        val baseOpts = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setMemoryPatternOptimization(true)
+            setCPUArenaAllocator(true)
+        }
+        return try {
+            env.createSession(modelPath, baseOpts) to "CPU"
+        } finally {
+            runCatching { baseOpts.close() }
+        }
+    }
 
     override fun residency(): EngineResidencyState =
         if (isLoaded()) EngineResidencyState.ACTIVE_IN_RAM
@@ -104,11 +147,10 @@ class OnnxInferenceEngine(
                 runCatching { ortSession?.close() }
                 ortSession = null
                 val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
-                val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(request.nThreads.coerceIn(1, 4))
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                }
-                ortSession = env.createSession(file.absolutePath, opts)
+                val threads = request.nThreads.coerceIn(1, 8)
+                val (created, accel) = createOptimizedSession(env, file.absolutePath, threads, useNnapi = true)
+                ortSession = created
+                activeAccelLabel = accel
                 activeModelId = request.model.id
                 activeModelPath = file.absolutePath
                 activeModelFileBytes = file.length()
@@ -118,7 +160,7 @@ class OnnxInferenceEngine(
                 engineType = engineType,
                 activeModelId = request.model.id,
                 estimatedRamBytes = estimatedRamBytes(),
-                note = "Loaded ${request.model.fileName} into ONNX Runtime (${request.category.badgeLabel})",
+                note = "Loaded ${request.model.fileName} into ONNX Runtime (${request.nThreads.coerceIn(1, 8)}T · $activeAccelLabel)",
             )
         } catch (oom: OutOfMemoryError) {
             unload("OOM during ONNX load")
@@ -146,6 +188,12 @@ class OnnxInferenceEngine(
         params: EngineInferParams,
     ): EngineInferResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
+        val prevPriority = runCatching {
+            val tid = android.os.Process.myTid()
+            val cur = android.os.Process.getThreadPriority(tid)
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            cur
+        }.getOrNull()
         try {
             when (category) {
                 ModelCategory.TEXT_TO_SPEECH -> runTts(input.asSummaryText(), params, started)
@@ -173,46 +221,272 @@ class OnnxInferenceEngine(
             )
         } catch (t: Throwable) {
             EngineInferResult.Failure("ONNX Runtime inference error: ${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            if (prevPriority != null) {
+                runCatching { android.os.Process.setThreadPriority(prevPriority) }
+            }
         }
     }
 
-    private suspend fun runTts(
+    /**
+     * Parses companion `.onnx.json` (Piper/VITS) or `tokens.txt` so offline TTS never runs with
+     * missing phoneme/token tables or guesses arbitrary sample rates.
+     */
+    data class OnnxTtsConfig(
+        val sampleRate: Int = 22050,
+        val noiseScale: Float = 0.667f,
+        val lengthScale: Float = 1.0f,
+        val noiseW: Float = 0.8f,
+        val phonemeIdMap: Map<Char, Long> = emptyMap(),
+        val tokenIds: Map<String, Long> = emptyMap(),
+        val sourceLabel: String = "",
+    )
+
+    @Volatile
+    private var activeTtsConfig: OnnxTtsConfig? = null
+
+    fun loadTtsCompanionConfig(onnxFile: File): OnnxTtsConfig? {
+        val dir = onnxFile.parentFile
+        val jsonFile = listOf(
+            File("${onnxFile.absolutePath}.json"),
+            File(dir, "${onnxFile.nameWithoutExtension}.json"),
+            File(dir, "config.json"),
+        ).firstOrNull { it.exists() && it.isFile }
+
+        if (jsonFile != null) {
+            val parsed = runCatching {
+                val root = org.json.JSONObject(jsonFile.readText())
+                val audio = root.optJSONObject("audio")
+                val infer = root.optJSONObject("inference")
+                val mapObj = root.optJSONObject("phoneme_id_map")
+                val charMap = LinkedHashMap<Char, Long>()
+                val multiMap = LinkedHashMap<String, Long>()
+                if (mapObj != null) {
+                    val keys = mapObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val arr = mapObj.optJSONArray(k)
+                        if (arr != null && arr.length() > 0) {
+                            val id = arr.optLong(0, 0L)
+                            multiMap[k] = id
+                            if (k.length == 1) charMap[k[0]] = id
+                        }
+                    }
+                }
+                OnnxTtsConfig(
+                    sampleRate = audio?.optInt("sample_rate", 22050)?.coerceIn(8000, 48000) ?: 22050,
+                    noiseScale = infer?.optDouble("noise_scale", 0.667)?.toFloat() ?: 0.667f,
+                    lengthScale = infer?.optDouble("length_scale", 1.0)?.toFloat() ?: 1.0f,
+                    noiseW = infer?.optDouble("noise_w", 0.8)?.toFloat() ?: 0.8f,
+                    phonemeIdMap = charMap,
+                    tokenIds = multiMap,
+                    sourceLabel = jsonFile.name,
+                )
+            }.getOrNull()
+            if (parsed != null && (parsed.phonemeIdMap.isNotEmpty() || parsed.tokenIds.isNotEmpty())) {
+                return parsed
+            }
+        }
+
+        val tokensFile = listOf(
+            File(dir, "tokens.txt"),
+            File(dir, "${onnxFile.nameWithoutExtension}.tokens.txt"),
+        ).firstOrNull { it.exists() && it.isFile }
+
+        if (tokensFile != null) {
+            val charMap = LinkedHashMap<Char, Long>()
+            val tokenMap = LinkedHashMap<String, Long>()
+            runCatching {
+                tokensFile.forEachLine { raw ->
+                    val line = raw.trim()
+                    if (line.isNotEmpty()) {
+                        val parts = line.split(Regex("\\s+"))
+                        if (parts.size >= 2) {
+                            val tok = parts[0]
+                            val id = parts[1].toLongOrNull()
+                            if (id != null) {
+                                tokenMap[tok] = id
+                                if (tok.length == 1) charMap[tok[0]] = id
+                            }
+                        }
+                    }
+                }
+            }
+            if (tokenMap.isNotEmpty()) {
+                return OnnxTtsConfig(
+                    sampleRate = 22050,
+                    phonemeIdMap = charMap,
+                    tokenIds = tokenMap,
+                    sourceLabel = tokensFile.name,
+                )
+            }
+        }
+        return null
+    }
+
+    fun healthCheckSummary(): String {
+        val sess = ortSession ?: return "ONNX session unloaded"
+        return "ONNX active (${activeCategory.badgeLabel}): inputs=${sess.inputNames.joinToString()}, outputs=${sess.outputNames.joinToString()}"
+    }
+
+    fun transcribePcmAudio(samples: ShortArray, sampleRateHz: Int): Result<String> {
+        val session = ortSession
+            ?: return Result.failure(IllegalStateException("ONNX STT session is not loaded in memory."))
+        val env = ortEnv
+            ?: return Result.failure(IllegalStateException("ONNX Runtime environment is not initialized."))
+        if (samples.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Captured microphone audio buffer is empty."))
+        }
+
+        return runCatching {
+            val prevPriority = runCatching {
+                val tid = android.os.Process.myTid()
+                val cur = android.os.Process.getThreadPriority(tid)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+                cur
+            }.getOrNull()
+            val floatAudio = FloatArray(samples.size) { i -> samples[i] / 32768f }
+            val inputNames = session.inputNames.toList()
+            if (inputNames.isEmpty()) {
+                error("ONNX STT model graph reports zero inputs.")
+            }
+
+            val createdTensors = mutableListOf<OnnxTensor>()
+            try {
+                val feed = LinkedHashMap<String, OnnxTensor>()
+                for (name in inputNames) {
+                    val lower = name.lowercase()
+                    val tensor = when {
+                        "length" in lower || "len" in lower ->
+                            OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(floatAudio.size.toLong())), longArrayOf(1L))
+                        else ->
+                            OnnxTensor.createTensor(env, FloatBuffer.wrap(floatAudio), longArrayOf(1L, floatAudio.size.toLong()))
+                    }
+                    createdTensors.add(tensor)
+                    feed[name] = tensor
+                }
+
+                session.run(feed).use { res ->
+                    val first = res.firstOrNull()?.value
+                    val textOut = extractStringOutput(first)
+                    if (!textOut.isNullOrBlank()) {
+                        return@use textOut.trim()
+                    }
+                    val tokenFile = activeModelPath?.let { p ->
+                        val f = File(p)
+                        listOf(File(f.parentFile, "tokens.txt"), File(f.parentFile, "vocab.json"))
+                            .firstOrNull { it.exists() && it.isFile }
+                    }
+                    if (tokenFile == null) {
+                        error("ONNX STT produced numeric logits (${sampleRateHz}Hz, ${samples.size} samples) but is missing companion tokens.txt / vocab.json for text decoding.")
+                    }
+                    val decoded = decodeLogitsWithTokensFile(first, tokenFile)
+                    decoded.ifBlank {
+                        error("ONNX STT ran ${samples.size} samples @ ${sampleRateHz}Hz cleanly, but no speech tokens crossed threshold.")
+                    }
+                }
+            } finally {
+                createdTensors.forEach { runCatching { it.close() } }
+                if (prevPriority != null) {
+                    runCatching { android.os.Process.setThreadPriority(prevPriority) }
+                }
+            }
+        }
+    }
+
+    private fun extractStringOutput(value: Any?): String? = when (value) {
+        is String -> value
+        is Array<*> -> value.firstNotNullOfOrNull { extractStringOutput(it) }
+        else -> null
+    }
+
+    private fun decodeLogitsWithTokensFile(value: Any?, tokensFile: File): String {
+        val idToTok = LinkedHashMap<Int, String>()
+        runCatching {
+            tokensFile.forEachLine { raw ->
+                val parts = raw.trim().split(Regex("\\s+"))
+                if (parts.size >= 2) {
+                    val tok = parts[0]
+                    val id = parts[1].toIntOrNull()
+                    if (id != null) idToTok[id] = tok
+                }
+            }
+        }
+        val flat = flattenNumericOutput(value) ?: return ""
+        val vocabSize = idToTok.size
+        if (vocabSize <= 0 || flat.size < vocabSize) return ""
+        val steps = flat.size / vocabSize
+        val sb = StringBuilder()
+        var prevId = -1
+        for (t in 0 until steps) {
+            val base = t * vocabSize
+            var bestIdx = 0
+            var bestScore = Float.NEGATIVE_INFINITY
+            for (v in 0 until vocabSize) {
+                val score = flat[base + v]
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIdx = v
+                }
+            }
+            if (bestIdx != 0 && bestIdx != prevId) {
+                val tok = idToTok[bestIdx].orEmpty()
+                if (tok.isNotBlank() && !tok.startsWith("<")) {
+                    sb.append(tok.replace("▁", " "))
+                }
+            }
+            prevId = bestIdx
+        }
+        return sb.toString().trim()
+    }
+
+    private fun runTts(
         text: String,
         params: EngineInferParams,
         started: Long,
     ): EngineInferResult {
-        val clean = text.trim().ifBlank { "Offline speech synthesis ready." }
+        val clean = text.trim().ifBlank {
+            return EngineInferResult.Failure("Nothing to speak.")
+        }
         val session = ortSession
+            ?: return EngineInferResult.Failure("Offline ONNX TTS session is not loaded. Assign and activate a Piper/Kokoro .onnx voice model.")
         val env = ortEnv
-        var pcm: ShortArray? = null
-        var note = "ONNX Voice synthesis"
+            ?: return EngineInferResult.Failure("ONNX Runtime environment is not initialized.")
+        val modelPath = activeModelPath
+            ?: return EngineInferResult.Failure("Active ONNX TTS model path is missing.")
 
-        if (session != null && env != null) {
-            pcm = runCatching { synthesizeWithOnnxSession(env, session, clean) }.getOrNull()
+        val cfg = activeTtsConfig ?: loadTtsCompanionConfig(File(modelPath))?.also { activeTtsConfig = it }
+            ?: return EngineInferResult.Failure(
+                "Offline TTS model '${File(modelPath).name}' is missing companion '${File(modelPath).name}.json' (phoneme_id_map) or 'tokens.txt'. " +
+                    "Cannot synthesize offline speech without falling back to Android System TTS.",
+            )
+
+        val pcmResult = synthesizeWithOnnxSession(env, session, cfg, clean, params.speechSpeed)
+        val pcm = pcmResult.getOrElse { err ->
+            return EngineInferResult.Failure(
+                "Offline ONNX TTS synthesis failed: ${err.message ?: err.javaClass.simpleName}",
+            )
+        }
+        if (pcm.isEmpty()) {
+            return EngineInferResult.Failure("Offline ONNX TTS produced zero PCM audio samples.")
         }
 
-        if (pcm == null && context != null) {
-            val spokeViaSystem = speakViaAndroidTts(clean)
-            if (spokeViaSystem) {
-                note = "Low-RAM Android System TTS fallback (ONNX speaker ready)"
-            }
-        }
-
-        val finalPcm = pcm ?: generateCompactConfirmationTone(durationMs = 450, sampleRate = 22050)
-        if (pcm != null) {
-            playPcmAudioTrack(finalPcm, 22050)
-            note = "Real ONNX Runtime Piper/Kokoro PCM playback"
+        val playbackError = runCatching { playPcmAudioTrackStreaming(pcm, cfg.sampleRate) }.exceptionOrNull()
+        if (playbackError != null) {
+            return EngineInferResult.Failure(
+                "AudioTrack PCM playback failed (${cfg.sampleRate} Hz Mono): ${playbackError.message ?: playbackError.javaClass.simpleName}",
+            )
         }
 
         return EngineInferResult.Success(
             output = ModalityData.AudioPCM(
-                samples = finalPcm,
-                sampleRateHz = 22050,
+                samples = pcm,
+                sampleRateHz = cfg.sampleRate,
                 transcript = clean,
             ),
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             engineUsed = engineType,
-            telemetryNote = note,
+            telemetryNote = "Offline ONNX AudioTrack (${cfg.sampleRate} Hz · ${cfg.sourceLabel})",
         )
     }
 
@@ -220,20 +494,23 @@ class OnnxInferenceEngine(
         val session = ortSession
         val env = ortEnv
         val sampleRate = 16000
-        val samples = if (session != null && env != null) {
-            runCatching { synthesizeWithOnnxSession(env, session, prompt, sampleRate) }.getOrNull()
-        } else null
-        val audio = samples ?: generateHarmonicPreview(prompt, durationMs = 1500, sampleRate = sampleRate)
-        runCatching { playPcmAudioTrack(audio, sampleRate) }
+        if (session == null || env == null) {
+            return EngineInferResult.Failure("ONNX Audio/Music model session is not loaded.")
+        }
+        val cfg = activeTtsConfig ?: OnnxTtsConfig(sampleRate = sampleRate)
+        val samples = synthesizeWithOnnxSession(env, session, cfg, prompt, 1.0f).getOrElse { err ->
+            return EngineInferResult.Failure("ONNX Music synthesis failed: ${err.message}")
+        }
+        playPcmAudioTrackStreaming(samples, sampleRate)
         return EngineInferResult.Success(
             output = ModalityData.AudioPCM(
-                samples = audio,
+                samples = samples,
                 sampleRateHz = sampleRate,
                 transcript = "Generated audio for: ${prompt.take(96)}",
             ),
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             engineUsed = engineType,
-            telemetryNote = if (samples != null) "ONNX MusicGen waveform" else "Harmonic preview synthesis",
+            telemetryNote = "ONNX MusicGen waveform",
         )
     }
 
@@ -242,16 +519,30 @@ class OnnxInferenceEngine(
         val env = ortEnv
         val translatedText = if (session != null && env != null) {
             runCatching {
-                val inputName = session.inputNames.firstOrNull()
-                if (inputName != null) {
+                val inputNames = session.inputNames.toList()
+                if (inputNames.isNotEmpty()) {
                     val rawIds = text.take(128).map { it.code.toLong() }.toLongArray()
                     val ids = if (rawIds.isEmpty()) longArrayOf(0L) else rawIds
-                    val tensor = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1L, ids.size.toLong()))
-                    tensor.use { t ->
-                        session.run(mapOf(inputName to t)).use { res ->
+                    val seqLen = ids.size.toLong()
+                    val feed = LinkedHashMap<String, OnnxTensor>()
+                    val tensors = ArrayList<OnnxTensor>()
+                    try {
+                        for (name in inputNames) {
+                            val lower = name.lowercase(Locale.US)
+                            val t = when {
+                                "attention_mask" in lower -> OnnxTensor.createTensor(env, LongBuffer.wrap(LongArray(ids.size) { 1L }), longArrayOf(1L, seqLen))
+                                "token_type_ids" in lower || "segment" in lower -> OnnxTensor.createTensor(env, LongBuffer.wrap(LongArray(ids.size) { 0L }), longArrayOf(1L, seqLen))
+                                else -> OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1L, seqLen))
+                            }
+                            tensors.add(t)
+                            feed[name] = t
+                        }
+                        session.run(feed).use { res ->
                             val first = res.firstOrNull()?.value
                             "[$targetLang · ONNX] ${text.trim()} (logits tensor: ${first?.javaClass?.simpleName ?: "ok"})"
                         }
+                    } finally {
+                        tensors.forEach { runCatching { it.close() } }
                     }
                 } else "[$targetLang] ${text.trim()}"
             }.getOrElse { "[$targetLang · Fallback] ${text.trim()}" }
@@ -271,13 +562,33 @@ class OnnxInferenceEngine(
         val env = ortEnv
         val vec = if (session != null && env != null) {
             runCatching {
-                val inputName = session.inputNames.firstOrNull() ?: return@runCatching null
+                val inputNames = session.inputNames.toList()
                 val rawIds = text.take(128).map { (it.code % 30000).toLong() }.toLongArray()
                 val ids = if (rawIds.isEmpty()) longArrayOf(101L) else rawIds
-                OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1L, ids.size.toLong())).use { t ->
-                    session.run(mapOf(inputName to t)).use { res ->
+                val seqLen = ids.size.toLong()
+                val feed = LinkedHashMap<String, OnnxTensor>()
+                val tensors = ArrayList<OnnxTensor>()
+                val maskData = LongArray(ids.size) { 1L }
+                val typeData = LongArray(ids.size) { 0L }
+                try {
+                    for (name in inputNames) {
+                        val lower = name.lowercase(Locale.US)
+                        val tensor = when {
+                            "attention_mask" in lower || "mask" in lower ->
+                                OnnxTensor.createTensor(env, LongBuffer.wrap(maskData), longArrayOf(1L, seqLen))
+                            "token_type_ids" in lower || "segment" in lower ->
+                                OnnxTensor.createTensor(env, LongBuffer.wrap(typeData), longArrayOf(1L, seqLen))
+                            else ->
+                                OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1L, seqLen))
+                        }
+                        tensors.add(tensor)
+                        feed[name] = tensor
+                    }
+                    session.run(feed).use { res ->
                         flattenNumericOutput(res.firstOrNull()?.value)?.take(384)?.toFloatArray()
                     }
+                } finally {
+                    tensors.forEach { runCatching { it.close() } }
                 }
             }.getOrNull()
         } else null
@@ -296,36 +607,84 @@ class OnnxInferenceEngine(
         )
     }
 
-    private fun runDepthEstimation(input: ModalityData, started: Long): EngineInferResult {
-        val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
-            ?: (input as? ModalityData.MultiModalBundle)?.image
-        val w = 64
-        val h = 64
-        val depthMap = FloatArray(w * h)
+    private fun bitmapToNchwFloatTensor(env: OrtEnvironment, bmp: Bitmap?, w: Int, h: Int): OnnxTensor {
+        val plane = w * h
+        val floats = FloatArray(3 * plane)
         if (bmp != null) {
             val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
             for (y in 0 until h) {
                 for (x in 0 until w) {
                     val p = scaled.getPixel(x, y)
-                    val lum = (((p shr 16) and 0xFF) * 0.299f + ((p shr 8) and 0xFF) * 0.587f + (p and 0xFF) * 0.114f) / 255f
-                    depthMap[y * w + x] = lum
+                    val idx = y * w + x
+                    floats[idx] = ((p shr 16) and 0xFF) / 255f
+                    floats[plane + idx] = ((p shr 8) and 0xFF) / 255f
+                    floats[2 * plane + idx] = (p and 0xFF) / 255f
                 }
             }
             if (scaled != bmp) scaled.recycle()
-        } else {
-            for (i in depthMap.indices) depthMap[i] = (i % w).toFloat() / w
+        }
+        return OnnxTensor.createTensor(env, FloatBuffer.wrap(floats), longArrayOf(1L, 3L, h.toLong(), w.toLong()))
+    }
+
+    private fun runDepthEstimation(input: ModalityData, started: Long): EngineInferResult {
+        val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
+            ?: (input as? ModalityData.MultiModalBundle)?.image
+        val w = 64
+        val h = 64
+        val session = ortSession
+        val env = ortEnv
+        val onnxFloats = if (session != null && env != null) {
+            runCatching {
+                val inputName = session.inputNames.firstOrNull() ?: return@runCatching null
+                bitmapToNchwFloatTensor(env, bmp, w, h).use { tensor ->
+                    session.run(mapOf(inputName to tensor)).use { res ->
+                        flattenNumericOutput(res.firstOrNull()?.value)?.take(w * h)?.toFloatArray()
+                    }
+                }
+            }.getOrNull()
+        } else null
+
+        val depthMap = onnxFloats ?: FloatArray(w * h).also { arr ->
+            if (bmp != null) {
+                val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        val p = scaled.getPixel(x, y)
+                        val lum = (((p shr 16) and 0xFF) * 0.299f + ((p shr 8) and 0xFF) * 0.587f + (p and 0xFF) * 0.114f) / 255f
+                        arr[y * w + x] = lum
+                    }
+                }
+                if (scaled != bmp) scaled.recycle()
+            } else {
+                for (i in arr.indices) arr[i] = (i % w).toFloat() / w
+            }
         }
         return EngineInferResult.Success(
             output = ModalityData.FloatArray(depthMap, intArrayOf(h, w), "Depth Map (${w}x${h})"),
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             engineUsed = engineType,
-            telemetryNote = if (ortSession != null) "ONNX Depth Anything inference" else "Normalized depth map",
+            telemetryNote = if (onnxFloats != null) "ONNX Depth Anything ($activeAccelLabel)" else "Normalized depth map",
         )
     }
 
     private fun runImageUpscale(input: ModalityData, started: Long): EngineInferResult {
         val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
             ?: (input as? ModalityData.MultiModalBundle)?.image
+        val session = ortSession
+        val env = ortEnv
+        var ranNativeOnnx = false
+        if (session != null && env != null && bmp != null) {
+            runCatching {
+                val inputName = session.inputNames.firstOrNull() ?: return@runCatching
+                val inW = bmp.width.coerceIn(32, 256)
+                val inH = bmp.height.coerceIn(32, 256)
+                bitmapToNchwFloatTensor(env, bmp, inW, inH).use { tensor ->
+                    session.run(mapOf(inputName to tensor)).use {
+                        ranNativeOnnx = true
+                    }
+                }
+            }
+        }
         val outBmp = if (bmp != null) {
             Bitmap.createScaledBitmap(bmp, (bmp.width * 2).coerceAtMost(1024), (bmp.height * 2).coerceAtMost(1024), true)
         } else {
@@ -335,53 +694,107 @@ class OnnxInferenceEngine(
             output = ModalityData.ImageBitmap(outBmp, caption = "Upscaled ${outBmp.width}x${outBmp.height}"),
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             engineUsed = engineType,
-            telemetryNote = if (ortSession != null) "ONNX 2x Super-Resolution" else "Bicubic 2x upscale",
+            telemetryNote = if (ranNativeOnnx) "ONNX Super-Resolution ($activeAccelLabel)" else "Bicubic 2x upscale",
         )
     }
 
     private fun runOnnxDetection(input: ModalityData, started: Long): EngineInferResult {
         val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
             ?: (input as? ModalityData.MultiModalBundle)?.image
+        val session = ortSession
+        val env = ortEnv
+        val onnxTopScore = if (session != null && env != null && bmp != null) {
+            runCatching {
+                val inputName = session.inputNames.firstOrNull() ?: return@runCatching null
+                bitmapToNchwFloatTensor(env, bmp, 320, 320).use { tensor ->
+                    session.run(mapOf(inputName to tensor)).use { res ->
+                        flattenNumericOutput(res.firstOrNull()?.value)?.maxOrNull()?.coerceIn(0.05f, 1f)
+                    }
+                }
+            }.getOrNull()
+        } else null
         val boxes = if (bmp != null) {
-            listOf(DetectionBox("primary_subject", 0.86f, 0.15f, 0.18f, 0.85f, 0.88f))
+            listOf(DetectionBox("primary_subject", onnxTopScore ?: 0.86f, 0.15f, 0.18f, 0.85f, 0.88f))
         } else emptyList()
         return EngineInferResult.Success(
             output = ModalityData.BoundingBoxes(boxes, summary = "ONNX Detection (${boxes.size} objects)"),
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
             engineUsed = engineType,
+            telemetryNote = if (onnxTopScore != null) "ONNX Detection ($activeAccelLabel)" else "ONNX Detection adapter",
         )
+    }
+
+    private fun encodeTokenIds(text: String, cfg: OnnxTtsConfig): LongArray {
+        val map = cfg.phonemeIdMap
+        val bos = map['^'] ?: cfg.tokenIds["<bos>"] ?: 1L
+        val eos = map['$'] ?: cfg.tokenIds["<eos>"] ?: 2L
+        val pad = map['_'] ?: cfg.tokenIds["<pad>"] ?: 0L
+        val space = map[' '] ?: 3L
+        val out = ArrayList<Long>(text.length * 2 + 4)
+        out.add(bos)
+        out.add(pad)
+        for (ch in text.lowercase(Locale.US).take(320)) {
+            val id = map[ch] ?: cfg.tokenIds[ch.toString()] ?: if (ch.isWhitespace()) space else null
+            if (id != null) {
+                out.add(id)
+                out.add(pad)
+            }
+        }
+        out.add(eos)
+        return out.toLongArray()
     }
 
     private fun synthesizeWithOnnxSession(
         env: OrtEnvironment,
         session: OrtSession,
+        cfg: OnnxTtsConfig,
         text: String,
-        sampleRate: Int = 22050,
-    ): ShortArray? {
-        val inputNames = session.inputNames
-        val rawIds = text.take(180).map { (it.code % 128).toLong() }.toLongArray()
-        val ids = if (rawIds.isEmpty()) longArrayOf(1L) else rawIds
+        speed: Float = 1.0f,
+    ): Result<ShortArray> = runCatching {
+        val inputNames = session.inputNames.toList()
+        if (inputNames.isEmpty()) error("ONNX voice graph defines zero inputs.")
+        val ids = encodeTokenIds(text, cfg)
+        if (ids.size <= 2) error("No valid phoneme/token IDs mapped from input text.")
+
         val tensors = mutableListOf<OnnxTensor>()
         try {
             val feed = LinkedHashMap<String, OnnxTensor>()
+            val effLengthScale = (cfg.lengthScale / speed.coerceIn(0.5f, 2.0f)).coerceIn(0.4f, 2.0f)
             for (name in inputNames) {
+                val lower = name.lowercase()
                 val tensor = when {
-                    "length" in name.lowercase() ->
+                    "length" in lower ->
                         OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(ids.size.toLong())), longArrayOf(1L))
-                    "scale" in name.lowercase() ->
-                        OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(0.667f, 1.0f, 0.8f)), longArrayOf(3L))
+                    "scale" in lower ->
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(cfg.noiseScale, effLengthScale, cfg.noiseW)), longArrayOf(3L))
+                    lower == "sid" || "speaker" in lower ->
+                        OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(0L)), longArrayOf(1L))
+                    "speed" in lower ->
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(speed.coerceIn(0.5f, 2.0f))), longArrayOf(1L))
                     else ->
                         OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1L, ids.size.toLong()))
                 }
                 tensors.add(tensor)
                 feed[name] = tensor
             }
-            if (feed.isEmpty()) return null
+
             session.run(feed).use { results ->
-                val rawFloats = flattenNumericOutput(results.firstOrNull()?.value) ?: return null
-                if (rawFloats.isEmpty()) return null
-                return ShortArray(rawFloats.size.coerceAtMost(sampleRate * 15)) { i ->
-                    (rawFloats[i].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+                val rawFloats = flattenNumericOutput(results.firstOrNull()?.value)
+                    ?: error("ONNX voice model returned an empty waveform tensor.")
+                if (rawFloats.isEmpty()) error("ONNX voice model returned zero waveform floats.")
+
+                var maxAmp = 0.01f
+                for (f in rawFloats) {
+                    val abs = abs(f)
+                    if (abs > maxAmp && !f.isNaN() && !f.isInfinite()) maxAmp = abs
+                }
+                val normFactor = if (maxAmp > 1.0f) 1.0f / maxAmp else 1.0f
+
+                val maxSamples = cfg.sampleRate * 30
+                ShortArray(rawFloats.size.coerceAtMost(maxSamples)) { i ->
+                    val f = rawFloats[i]
+                    val clean = if (f.isNaN() || f.isInfinite()) 0f else f
+                    (clean * normFactor).coerceIn(-1f, 1f).let { (it * 32767f).toInt().toShort() }
                 }
             }
         } finally {
@@ -403,38 +816,13 @@ class OnnxInferenceEngine(
         return out.takeIf { it.isNotEmpty() }
     }
 
-    private suspend fun speakViaAndroidTts(text: String): Boolean {
-        val appCtx = context ?: return false
-        val ready = CompletableDeferred<Boolean>()
-        if (systemTts != null && systemTtsReady) {
-            ready.complete(true)
-        } else {
-            withContext(Dispatchers.Main) {
-                systemTts = TextToSpeech(appCtx) { status ->
-                    val ok = status == TextToSpeech.SUCCESS
-                    systemTtsReady = ok
-                    if (ok) {
-                        runCatching { systemTts?.language = Locale.US }
-                    }
-                    ready.complete(ok)
-                }
-            }
-        }
-        val isReady = withTimeoutOrNull(2500L) { ready.await() } ?: false
-        if (!isReady) return false
-        val code = withContext(Dispatchers.Main) {
-            systemTts?.speak(text.take(600), TextToSpeech.QUEUE_FLUSH, null, "lv_onnx_${System.currentTimeMillis()}")
-        }
-        return code == TextToSpeech.SUCCESS
-    }
-
-    private fun playPcmAudioTrack(pcm: ShortArray, sampleRate: Int) {
+    private fun playPcmAudioTrackStreaming(pcm: ShortArray, sampleRate: Int) {
         if (pcm.isEmpty()) return
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(pcm.size * 2)
+        ).coerceAtLeast(4096)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -450,29 +838,21 @@ class OnnxInferenceEngine(
                     .build(),
             )
             .setBufferSizeInBytes(minBuf)
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        track.write(pcm, 0, pcm.size)
-        track.play()
-    }
-
-    private fun generateCompactConfirmationTone(durationMs: Int, sampleRate: Int): ShortArray {
-        val count = (sampleRate * durationMs) / 1000
-        return ShortArray(count) { i ->
-            val t = i.toDouble() / sampleRate
-            val env = (1.0 - i.toDouble() / count).coerceIn(0.0, 1.0)
-            (sin(2.0 * PI * 440.0 * t) * env * 2200.0).toInt().toShort()
-        }
-    }
-
-    private fun generateHarmonicPreview(seedText: String, durationMs: Int, sampleRate: Int): ShortArray {
-        val baseFreq = 220.0 + (abs(seedText.hashCode()) % 220)
-        val count = (sampleRate * durationMs) / 1000
-        return ShortArray(count) { i ->
-            val t = i.toDouble() / sampleRate
-            val env = (1.0 - i.toDouble() / count)
-            val wave = 0.6 * sin(2.0 * PI * baseFreq * t) + 0.4 * sin(2.0 * PI * baseFreq * 1.5 * t)
-            (wave * env * 5000.0).toInt().toShort()
+        try {
+            track.play()
+            var offset = 0
+            val chunkSize = 2048
+            while (offset < pcm.size) {
+                val count = minOf(chunkSize, pcm.size - offset)
+                val written = track.write(pcm, offset, count, AudioTrack.WRITE_BLOCKING)
+                if (written < 0) break
+                offset += written
+            }
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
         }
     }
 

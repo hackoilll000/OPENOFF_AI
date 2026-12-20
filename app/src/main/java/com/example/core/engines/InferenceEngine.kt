@@ -13,7 +13,9 @@ data class EngineLoadRequest(
     val useMmap: Boolean = true,
     val bypassGuardrail: Boolean = false,
     val nCtx: Int = 2048,
+    val nBatch: Int = 256,
     val nThreads: Int = 4,
+    val nGpuLayers: Int = 0,
     val useVulkanGpu: Boolean = false,
     val flashAttention: Boolean = false,
     val kvCacheOrdinal: Int = 1,
@@ -49,6 +51,7 @@ data class EngineInferParams(
     val height: Int = 384,
     val steps: Int = 4,
     val seed: Long = 42L,
+    val speechSpeed: Float = 1.0f,
 )
 
 sealed class EngineInferResult {
