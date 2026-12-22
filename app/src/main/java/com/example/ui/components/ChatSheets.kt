@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,21 +172,19 @@ fun ChatHistorySheet(
                     items(sortedSessions, key = { it.id }) { session ->
                         val isActive = session.id == activeSessionId
                         val isPinned = session.id in pinnedSessionIds
-                        val dismissState = rememberSwipeToDismissBoxState(
-                            confirmValueChange = { value ->
-                                when (value) {
-                                    SwipeToDismissBoxValue.StartToEnd -> {
-                                        onTogglePin(session.id)
-                                        false
-                                    }
-                                    SwipeToDismissBoxValue.EndToStart -> {
-                                        onDeleteSession(session.id)
-                                        true
-                                    }
-                                    SwipeToDismissBoxValue.Settled -> false
+                        val dismissState = rememberSwipeToDismissBoxState()
+                        LaunchedEffect(dismissState.currentValue) {
+                            when (dismissState.currentValue) {
+                                SwipeToDismissBoxValue.StartToEnd -> {
+                                    onTogglePin(session.id)
+                                    dismissState.snapTo(SwipeToDismissBoxValue.Settled)
                                 }
-                            },
-                        )
+                                SwipeToDismissBoxValue.EndToStart -> {
+                                    onDeleteSession(session.id)
+                                }
+                                SwipeToDismissBoxValue.Settled -> Unit
+                            }
+                        }
 
                         SwipeToDismissBox(
                             state = dismissState,

@@ -166,11 +166,10 @@ object LlamaEngine {
         }.getOrDefault("Device: JVM host\nSupported ABIs: $supportedAbis")
 
         try {
-            val companion = LlamaContext.Companion
-            if (companion != null) {
-                bundledOk = true
-                runCatching { Log.i(TAG, "Loaded bundled llama.cpp 0.5.3 runtime ($supportedAbis)") }
-            }
+            // Trigger LlamaContext static initializer so native library load errors are caught here.
+            checkNotNull(LlamaContext.Companion)
+            bundledOk = true
+            runCatching { Log.i(TAG, "Loaded bundled llama.cpp 0.5.3 runtime ($supportedAbis)") }
         } catch (ule: UnsatisfiedLinkError) {
             errTrace = buildDiagnostic(deviceHeader, "UnsatisfiedLinkError", ule)
             runCatching { Log.e(TAG, "Failed to load bundled llama.cpp ($supportedAbis)", ule) }

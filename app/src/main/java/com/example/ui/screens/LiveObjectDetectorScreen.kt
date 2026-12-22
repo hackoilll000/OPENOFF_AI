@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -27,14 +28,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Pause
@@ -58,6 +62,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +82,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.core.performance.UiPerformanceTier
+import com.example.data.hub.RecommendedModels
 import com.example.data.local.InstalledModelEntity
 import com.example.domain.model.DetectionBox
 import com.example.ui.components.CreamCard
@@ -87,13 +93,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Real-time on-device Live Visual Object Detection screen backed by Jetpack CameraX
- * and the user's installed `.tflite` (SSD MobileNet / YOLO) or `.onnx` (YOLO) detector.
+ * Crash-hardened, real-time on-device Live Visual Object Detection screen backed by
+ * Jetpack CameraX and verified `.tflite` (YOLOv8n / SSD MobileNet) or `.onnx` (YOLOv8n) detectors.
  *
- * Strictly gated: camera analysis activates ONLY when a real detection model is installed
- * and loaded — never displays fake or simulated bounding boxes.
- * Automatically throttles frame rate based on the device's [UiPerformanceTier] so both
- * low-end and flagship phones stay responsive without overheating or jank.
+ * Key stability fixes:
+ * - CameraX binds strictly when `useFrontCamera` changes (never rebinds on slider drag / pause).
+ * - Stride-safe RGBA_8888 ImageProxy -> Bitmap conversion (prevents BufferUnderflowException crashes).
+ * - Releases camera & shuts down executor cleanly in `onDispose` with disposal guards.
+ * - Shows ONLY verified working detector models (explicitly distinguishes VLMs / depth / YOLOS).
  */
 @Composable
 fun LiveObjectDetectorScreen(
@@ -116,10 +123,10 @@ fun LiveObjectDetectorScreen(
 
     val minIntervalMs = remember(perf.tier) {
         when (perf.tier) {
-            UiPerformanceTier.TIER_ULTRA_LITE -> 333L // ~3 FPS ultra-cool
-            UiPerformanceTier.TIER_LOW -> 240L      // ~4 FPS anti-lag
-            UiPerformanceTier.TIER_BALANCED -> 125L // ~8 FPS smooth
-            UiPerformanceTier.TIER_HIGH -> 66L      // ~15 FPS flagship
+            UiPerformanceTier.TIER_ULTRA_LITE -> 350L // ~3 FPS cool & steady
+            UiPerformanceTier.TIER_LOW -> 250L        // ~4 FPS anti-lag
+            UiPerformanceTier.TIER_BALANCED -> 140L   // ~7 FPS smooth
+            UiPerformanceTier.TIER_HIGH -> 80L        // ~12 FPS flagship
         }
     }
 
@@ -142,11 +149,19 @@ fun LiveObjectDetectorScreen(
     var liveBoxes by remember { mutableStateOf<List<DetectionBox>>(emptyList()) }
     var lastLatencyMs by remember { mutableLongStateOf(0L) }
     var liveFps by remember { mutableFloatStateOf(0f) }
-    var frameCounter by remember { mutableIntStateOf(0) }
     var analyzerError by remember { mutableStateOf<String?>(null) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
 
     val modelLoaded = activeDetectorModelId != null && detectionModels.any { it.id == activeDetectorModelId }
+
+    // Keep latest values accessible inside CameraX analyzer WITHOUT rebinding camera
+    val currentModelLoaded by rememberUpdatedState(modelLoaded)
+    val currentIsPaused by rememberUpdatedState(isPaused)
+    val currentScoreThreshold by rememberUpdatedState(scoreThreshold)
+    val currentMinIntervalMs by rememberUpdatedState(minIntervalMs)
+    val currentUseFront by rememberUpdatedState(useFrontCamera)
+    val currentOnAnalyze by rememberUpdatedState(onAnalyzeFrame)
+    val currentLiveFps by rememberUpdatedState(liveFps)
 
     LaunchedEffect(detectionModels, activeDetectorModelId) {
         if (activeDetectorModelId == null && detectionModels.isNotEmpty() && !isLoadingModel) {
@@ -191,7 +206,7 @@ fun LiveObjectDetectorScreen(
                         text = if (modelLoaded) {
                             "${perf.tier.label} · ${1000L / minIntervalMs} FPS cap"
                         } else {
-                            "Requires real .tflite / .onnx detector"
+                            "Only YOLOv8n (.tflite/.onnx) & SSD MobileNet"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.slateSecondary,
@@ -202,8 +217,9 @@ fun LiveObjectDetectorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = {
-                            torchEnabled = !torchEnabled
-                            runCatching { activeCamera?.cameraControl?.enableTorch(torchEnabled) }
+                            val next = !torchEnabled
+                            torchEnabled = next
+                            runCatching { activeCamera?.cameraControl?.enableTorch(next) }
                         },
                         modifier = Modifier.testTag("live_detector_torch_btn"),
                     ) {
@@ -230,7 +246,7 @@ fun LiveObjectDetectorScreen(
             }
         }
 
-        // Model selector strip (when models are installed)
+        // Installed compatible detector selector strip
         if (detectionModels.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,44 +277,113 @@ fun LiveObjectDetectorScreen(
             }
         }
 
-        // Main viewport: strictly gated behind real model + camera permission
+        // Main viewport: strictly gated behind real compatible detector + camera permission
         when {
             detectionModels.isEmpty() -> {
-                CreamCard(modifier = Modifier.fillMaxWidth().testTag("live_detector_empty_card")) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CenterFocusWeak,
-                            contentDescription = "No detection model",
-                            tint = colors.mutedCaption,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Text(
-                            text = "No Object Detection Model Installed",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkPrimary,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = "Live camera detection only turns on when a real SSD MobileNet (.tflite) or YOLO (.onnx / .tflite) detector is downloaded and loaded locally.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.slateSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GunmetalButton(
-                                text = "Find Detector Models",
-                                onClick = onOpenHubForDetection,
-                                modifier = Modifier.weight(1f).testTag("live_detector_find_hub_btn"),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CreamCard(modifier = Modifier.fillMaxWidth().testTag("live_detector_empty_card")) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CenterFocusWeak,
+                                contentDescription = "No detection model",
+                                tint = colors.mutedCaption,
+                                modifier = Modifier.size(44.dp),
                             )
-                            TextButton(
-                                onClick = onOpenVault,
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("live_detector_open_vault_btn"),
+                            Text(
+                                text = "No Working Live Detector Installed",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = "Camera stays off until a verified object detection model is downloaded and loaded locally.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.slateSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GunmetalButton(
+                                    text = "Open Hub Vision AI",
+                                    onClick = onOpenHubForDetection,
+                                    modifier = Modifier.weight(1f).testTag("live_detector_find_hub_btn"),
+                                )
+                                TextButton(
+                                    onClick = onOpenVault,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("live_detector_open_vault_btn"),
+                                ) {
+                                    Text("Open Vault")
+                                }
+                            }
+                        }
+                    }
+
+                    // Explicit list of ONLY verified working live models
+                    CreamCard(modifier = Modifier.fillMaxWidth().testTag("live_detector_supported_list")) {
+                        Text(
+                            text = "Working Live Camera Models (Verified)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        RecommendedModels.workingLiveDetectionPresets.forEach { preset ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 4.dp),
                             ) {
-                                Text("Open Vault")
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Supported model",
+                                    tint = colors.optimalFg,
+                                    modifier = Modifier.size(16.dp).padding(top = 2.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = "${preset.file.repoId} · ${preset.file.fileName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.slateSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Not supported for Live Camera:",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.blockedFg,
+                        )
+                        RecommendedModels.incompatibleLiveVisionNames.forEach { item ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(vertical = 2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = colors.blockedFg,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = item,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.slateSecondary,
+                                )
                             }
                         }
                     }
@@ -341,13 +426,19 @@ fun LiveObjectDetectorScreen(
             else -> {
                 val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
                 val busyFlag = remember { AtomicBoolean(false) }
+                val disposedFlag = remember { AtomicBoolean(false) }
+                val cameraProviderRef = remember { mutableStateOf<ProcessCameraProvider?>(null) }
                 var lastRunTimeMs by remember { mutableLongStateOf(0L) }
                 var fpsWindowStartMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
                 var fpsWindowFrames by remember { mutableIntStateOf(0) }
 
                 DisposableEffect(Unit) {
+                    disposedFlag.set(false)
                     onDispose {
-                        runCatching { analysisExecutor.shutdown() }
+                        disposedFlag.set(true)
+                        runCatching { cameraProviderRef.value?.unbindAll() }
+                        activeCamera = null
+                        runCatching { analysisExecutor.shutdownNow() }
                     }
                 }
 
@@ -371,21 +462,33 @@ fun LiveObjectDetectorScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
 
-                    LaunchedEffect(useFrontCamera, modelLoaded, isPaused, minIntervalMs, scoreThreshold) {
+                    // Only rebind CameraX when switching front/back lens — NEVER on slider or pause changes!
+                    LaunchedEffect(useFrontCamera) {
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                         cameraProviderFuture.addListener({
+                            if (disposedFlag.get()) return@addListener
                             runCatching {
                                 val provider = cameraProviderFuture.get()
+                                cameraProviderRef.value = provider
                                 provider.unbindAll()
 
                                 val preview = Preview.Builder().build().also {
-                                    it.setSurfaceProvider(previewView.surfaceProvider)
+                                    it.surfaceProvider = previewView.surfaceProvider
                                 }
 
-                                val selector = if (useFrontCamera) {
+                                val desiredSelector = if (useFrontCamera) {
                                     CameraSelector.DEFAULT_FRONT_CAMERA
                                 } else {
                                     CameraSelector.DEFAULT_BACK_CAMERA
+                                }
+                                val selector = when {
+                                    runCatching { provider.hasCamera(desiredSelector) }.getOrDefault(false) -> desiredSelector
+                                    runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false) -> CameraSelector.DEFAULT_BACK_CAMERA
+                                    runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                                    else -> {
+                                        analyzerError = "No camera hardware found on this device."
+                                        return@addListener
+                                    }
                                 }
 
                                 val analysis = ImageAnalysis.Builder()
@@ -395,35 +498,40 @@ fun LiveObjectDetectorScreen(
 
                                 analysis.setAnalyzer(analysisExecutor) { proxy ->
                                     try {
-                                        if (isPaused || !modelLoaded) return@setAnalyzer
+                                        if (disposedFlag.get() || currentIsPaused || !currentModelLoaded) return@setAnalyzer
                                         val now = System.currentTimeMillis()
-                                        if (now - lastRunTimeMs < minIntervalMs) return@setAnalyzer
+                                        if (now - lastRunTimeMs < currentMinIntervalMs) return@setAnalyzer
                                         if (!busyFlag.compareAndSet(false, true)) return@setAnalyzer
                                         lastRunTimeMs = now
+
+                                        var rawBmp: Bitmap? = null
+                                        var orientedBmp: Bitmap? = null
                                         try {
-                                            val plane = proxy.planes[0]
-                                            val bmp = Bitmap.createBitmap(
-                                                proxy.width,
-                                                proxy.height,
-                                                Bitmap.Config.ARGB_8888,
-                                            )
-                                            bmp.copyPixelsFromBuffer(plane.buffer)
+                                            val src = imageProxyToSafeBitmap(proxy) ?: return@setAnalyzer
+                                            rawBmp = src
                                             val rot = proxy.imageInfo.rotationDegrees
-                                            val oriented = if (rot != 0 || useFrontCamera) {
+                                            val mirror = currentUseFront
+                                            orientedBmp = if (rot != 0 || mirror) {
                                                 val m = Matrix().apply {
                                                     if (rot != 0) postRotate(rot.toFloat())
-                                                    if (useFrontCamera) postScale(-1f, 1f)
+                                                    if (mirror) postScale(-1f, 1f)
                                                 }
-                                                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also {
-                                                    if (it !== bmp) bmp.recycle()
+                                                Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true).also {
+                                                    if (it !== src) {
+                                                        src.recycle()
+                                                        rawBmp = null
+                                                    }
                                                 }
-                                            } else bmp
+                                            } else {
+                                                src.also { rawBmp = null }
+                                            }
 
+                                            val target = orientedBmp
                                             val t0 = System.currentTimeMillis()
-                                            val res = onAnalyzeFrame(oriented, scoreThreshold)
+                                            val res = currentOnAnalyze(target, currentScoreThreshold)
                                             val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                            oriented.recycle()
 
+                                            if (disposedFlag.get()) return@setAnalyzer
                                             res.fold(
                                                 onSuccess = { boxes ->
                                                     fpsWindowFrames++
@@ -433,26 +541,43 @@ fun LiveObjectDetectorScreen(
                                                         fpsWindowStartMs = System.currentTimeMillis()
                                                         fpsWindowFrames = 0
                                                         f
-                                                    } else liveFps
-                                                    ContextCompat.getMainExecutor(context).execute {
-                                                        liveBoxes = boxes
-                                                        lastLatencyMs = dt
-                                                        liveFps = computedFps
-                                                        frameCounter++
-                                                        analyzerError = null
+                                                    } else currentLiveFps
+                                                    runCatching {
+                                                        ContextCompat.getMainExecutor(context).execute {
+                                                            if (!disposedFlag.get()) {
+                                                                liveBoxes = boxes
+                                                                lastLatencyMs = dt
+                                                                liveFps = computedFps
+                                                                analyzerError = null
+                                                            }
+                                                        }
                                                     }
                                                 },
                                                 onFailure = { err ->
-                                                    ContextCompat.getMainExecutor(context).execute {
-                                                        analyzerError = err.message ?: "Detection error"
+                                                    runCatching {
+                                                        ContextCompat.getMainExecutor(context).execute {
+                                                            if (!disposedFlag.get()) {
+                                                                analyzerError = err.message ?: "Detection error"
+                                                            }
+                                                        }
                                                     }
                                                 },
                                             )
+                                        } catch (_: OutOfMemoryError) {
+                                            runCatching {
+                                                ContextCompat.getMainExecutor(context).execute {
+                                                    if (!disposedFlag.get()) {
+                                                        analyzerError = "Low memory — frame skipped safely."
+                                                    }
+                                                }
+                                            }
                                         } finally {
+                                            runCatching { orientedBmp?.recycle() }
+                                            runCatching { rawBmp?.recycle() }
                                             busyFlag.set(false)
                                         }
                                     } finally {
-                                        proxy.close()
+                                        runCatching { proxy.close() }
                                     }
                                 }
 
@@ -612,4 +737,34 @@ fun LiveObjectDetectorScreen(
             }
         }
     }
+}
+
+/**
+ * Stride-safe RGBA_8888 ImageProxy -> ARGB_8888 Bitmap converter.
+ * Prevents `BufferUnderflowException` when hardware camera rowStride exceeds `width * pixelStride`.
+ */
+private fun imageProxyToSafeBitmap(proxy: ImageProxy): Bitmap? {
+    val width = proxy.width
+    val height = proxy.height
+    if (width <= 0 || height <= 0 || proxy.planes.isEmpty()) return null
+    val plane = proxy.planes[0]
+    val buffer = plane.buffer
+    val pixelStride = plane.pixelStride.coerceAtLeast(1)
+    val rowStride = plane.rowStride
+    val rowPadding = rowStride - pixelStride * width
+    return runCatching {
+        buffer.rewind()
+        if (rowPadding == 0) {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                it.copyPixelsFromBuffer(buffer)
+            }
+        } else {
+            val paddedWidth = (width + rowPadding / pixelStride).coerceAtLeast(width)
+            val padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+            padded.copyPixelsFromBuffer(buffer)
+            val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
+            if (cropped !== padded) padded.recycle()
+            cropped
+        }
+    }.getOrNull()
 }

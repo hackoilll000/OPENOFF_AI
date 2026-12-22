@@ -144,6 +144,85 @@ fun StudioScreen(
             onToggleVault = onToggleVault,
         )
 
+        if (studioMode == StudioMode.LIVE_VISION) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ModeTabPill(
+                    label = "Image",
+                    selected = false,
+                    icon = { Icon(Icons.Outlined.AutoAwesome, "Image mode", modifier = Modifier.size(16.dp)) },
+                    onClick = { studioMode = StudioMode.IMAGE },
+                    modifier = Modifier.weight(1f).testTag("studio_image_tab"),
+                )
+                ModeTabPill(
+                    label = "Video",
+                    selected = false,
+                    icon = { Icon(Icons.Outlined.Movie, "Video mode", modifier = Modifier.size(16.dp)) },
+                    onClick = { studioMode = StudioMode.VIDEO },
+                    modifier = Modifier.weight(1f).testTag("studio_video_tab"),
+                )
+                ModeTabPill(
+                    label = "Live",
+                    selected = true,
+                    icon = { Icon(Icons.Outlined.CenterFocusWeak, "Live vision detection", modifier = Modifier.size(16.dp)) },
+                    onClick = { studioMode = StudioMode.LIVE_VISION },
+                    modifier = Modifier.weight(1f).testTag("studio_live_vision_tab"),
+                )
+                ModeTabPill(
+                    label = "Pipeline",
+                    selected = false,
+                    icon = { Icon(Icons.Outlined.Hub, "Pipeline mode", modifier = Modifier.size(16.dp)) },
+                    onClick = { studioMode = StudioMode.PIPELINE },
+                    modifier = Modifier.weight(1f).testTag("studio_pipeline_tab"),
+                )
+            }
+            val detectionModels = remember(installedModels) {
+                installedModels.filter { model ->
+                    val ext = File(model.localPath).extension.lowercase(Locale.US)
+                    val nameLower = model.fileName.lowercase(Locale.US)
+                    val repoLower = model.repoId.lowercase(Locale.US)
+                    val isExcluded = nameLower.contains("yolos") ||
+                        repoLower.contains("yolos") ||
+                        nameLower.contains("depth") ||
+                        nameLower.contains("swin2sr") ||
+                        nameLower.contains("esrgan") ||
+                        nameLower.contains("whisper") ||
+                        nameLower.contains("piper") ||
+                        nameLower.contains("kokoro") ||
+                        nameLower.contains("minilm") ||
+                        nameLower.contains("nllb") ||
+                        nameLower.contains("opus-mt")
+                    val cat = runCatching { ToolkitCategory.valueOf(model.modelCategory) }.getOrNull()
+                    !isExcluded && (ext == "tflite" || ext == "litertlm" || ext == "onnx") && (
+                        cat == ToolkitCategory.IMAGE_DETECTION ||
+                            nameLower.contains("yolov") ||
+                            nameLower.contains("ssd") ||
+                            nameLower.contains("efficientdet") ||
+                            nameLower.contains("mobilenet") ||
+                            model.modality.contains("DETECT", ignoreCase = true)
+                        )
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                LiveObjectDetectorScreen(
+                    detectionModels = detectionModels,
+                    activeDetectorModelId = liveDetectorModelId,
+                    detectorStatus = liveDetectorStatus,
+                    isLoadingModel = liveDetectorLoading,
+                    onSelectModel = onSelectLiveDetectorModel,
+                    onAnalyzeFrame = onAnalyzeLiveFrame,
+                    onOpenHubForDetection = { onOpenHubForModel("VISION_TOOLS", "SpotLab/YOLOv8Detection") },
+                    onOpenVault = onOpenVault,
+                    onClose = { studioMode = StudioMode.IMAGE },
+                )
+            }
+            return@Column
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -170,7 +249,7 @@ fun StudioScreen(
                     )
                     ModeTabPill(
                         label = "Live",
-                        selected = studioMode == StudioMode.LIVE_VISION,
+                        selected = false,
                         icon = { Icon(Icons.Outlined.CenterFocusWeak, "Live vision detection", modifier = Modifier.size(16.dp)) },
                         onClick = { studioMode = StudioMode.LIVE_VISION },
                         modifier = Modifier.weight(1f).testTag("studio_live_vision_tab"),
@@ -185,37 +264,7 @@ fun StudioScreen(
                 }
             }
 
-            if (studioMode == StudioMode.LIVE_VISION) {
-                item {
-                    val detectionModels = remember(installedModels) {
-                        installedModels.filter { model ->
-                            val ext = File(model.localPath).extension.lowercase(Locale.US)
-                            val cat = runCatching { ToolkitCategory.valueOf(model.modelCategory) }.getOrNull()
-                            (ext == "tflite" || ext == "litertlm" || ext == "onnx") && (
-                                cat == ToolkitCategory.IMAGE_DETECTION ||
-                                    model.fileName.contains("yolo", ignoreCase = true) ||
-                                    model.fileName.contains("ssd", ignoreCase = true) ||
-                                    model.fileName.contains("det", ignoreCase = true) ||
-                                    model.fileName.contains("mobilenet", ignoreCase = true) ||
-                                    model.modality.contains("DETECT", ignoreCase = true)
-                                )
-                        }
-                    }
-                    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 480.dp, max = 640.dp)) {
-                        LiveObjectDetectorScreen(
-                            detectionModels = detectionModels,
-                            activeDetectorModelId = liveDetectorModelId,
-                            detectorStatus = liveDetectorStatus,
-                            isLoadingModel = liveDetectorLoading,
-                            onSelectModel = onSelectLiveDetectorModel,
-                            onAnalyzeFrame = onAnalyzeLiveFrame,
-                            onOpenHubForDetection = { onOpenHubForModel("IMAGE_DETECTION", "yolov8 onnx tflite") },
-                            onOpenVault = onOpenVault,
-                            onClose = { studioMode = StudioMode.IMAGE },
-                        )
-                    }
-                }
-            } else if (studioMode == StudioMode.PIPELINE) {
+            if (studioMode == StudioMode.PIPELINE) {
                 item {
                     PipelineStudioSection(
                         pipelineState = pipelineState,

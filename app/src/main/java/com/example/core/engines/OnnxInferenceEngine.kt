@@ -927,30 +927,33 @@ class OnnxInferenceEngine(
      * Supports YOLOv5/v8/v11 (`[1,84,N]`, `[1,N,84]`, `[1,N,85]`) and generic `[N,6]`.
      */
     fun inferFastDetection(bmp: Bitmap, scoreThreshold: Float = 0.35f): Result<List<DetectionBox>> {
-        val session = synchronized(sessionLock) { ortSession }
-            ?: return Result.failure(IllegalStateException("No ONNX object detection model loaded."))
-        val env = synchronized(sessionLock) { ortEnv }
-            ?: return Result.failure(IllegalStateException("ONNX Runtime environment is not initialized."))
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+            return Result.success(emptyList())
+        }
         return runCatching {
-            val inputName = session.inputNames.firstOrNull() ?: error("ONNX detection model has no inputs.")
-            val shape = (session.inputInfo[inputName]?.info as? ai.onnxruntime.TensorInfo)?.shape
-            val isNhwc = shape != null && shape.size == 4 && shape[3] == 3L && shape[1] != 3L
-            val (inW, inH) = inferSpatialSize(session, inputName, 640, 640)
-            val tensor = if (isNhwc) bitmapToNhwcFloatTensor(env, bmp, inW, inH) else bitmapToNchwFloatTensor(env, bmp, inW, inH)
-            tensor.use { t ->
-                session.run(mapOf(inputName to t)).use { res ->
-                    val first = res.firstOrNull() ?: return@use emptyList()
-                    val onnxVal = first.value
-                    val outInfo = (onnxVal.info as? ai.onnxruntime.TensorInfo)?.shape ?: longArrayOf()
-                    val flat = flattenNumericOutput(onnxVal.value)?.toFloatArray() ?: return@use emptyList()
-                    ObjectDetectionDecoder.decodeSingleOutput(
-                        flat = flat,
-                        shape = outInfo,
-                        inputWidth = inW,
-                        inputHeight = inH,
-                        labels = activeLabels,
-                        scoreThreshold = scoreThreshold,
-                    )
+            synchronized(sessionLock) {
+                val session = ortSession ?: error("No ONNX object detection model loaded.")
+                val env = ortEnv ?: error("ONNX Runtime environment is not initialized.")
+                val inputName = session.inputNames.firstOrNull() ?: error("ONNX detection model has no inputs.")
+                val shape = (session.inputInfo[inputName]?.info as? ai.onnxruntime.TensorInfo)?.shape
+                val isNhwc = shape != null && shape.size == 4 && shape[3] == 3L && shape[1] != 3L
+                val (inW, inH) = inferSpatialSize(session, inputName, 640, 640)
+                val tensor = if (isNhwc) bitmapToNhwcFloatTensor(env, bmp, inW, inH) else bitmapToNchwFloatTensor(env, bmp, inW, inH)
+                tensor.use { t ->
+                    session.run(mapOf(inputName to t)).use { res ->
+                        val first = res.firstOrNull() ?: return@use emptyList()
+                        val onnxVal = first.value
+                        val outInfo = (onnxVal.info as? ai.onnxruntime.TensorInfo)?.shape ?: longArrayOf()
+                        val flat = flattenNumericOutput(onnxVal.value)?.toFloatArray() ?: return@use emptyList()
+                        ObjectDetectionDecoder.decodeSingleOutput(
+                            flat = flat,
+                            shape = outInfo,
+                            inputWidth = inW,
+                            inputHeight = inH,
+                            labels = activeLabels,
+                            scoreThreshold = scoreThreshold,
+                        )
+                    }
                 }
             }
         }

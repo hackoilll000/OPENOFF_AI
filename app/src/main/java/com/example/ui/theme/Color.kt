@@ -86,3 +86,8 @@ val AccentTeal = Color(0xFF0F766E)
 val AccentTealBg = Color(0xFFE6F4F2)
 val AccentTealDark = Color(0xFF2DD4BF)
 val AccentTealBgDark = Color(0xFF0D2927)
+
+// Brand action color for creator YouTube Subscribe CTA
+val YouTubeRed = Color(0xFFCC0000)
+val YouTubeOnRed = Color(0xFFFFFFFF)
+

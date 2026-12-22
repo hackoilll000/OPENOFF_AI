@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.Tensor
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -21,8 +22,12 @@ import java.nio.channels.FileChannel
 /**
  * TensorFlow Lite (`org.tensorflow:tensorflow-lite`) engine using memory-mapped
  * `FileChannel.map(READ_ONLY)` for ultra-low RAM overhead across low-end and flagship phones.
- * Supports real SSD MobileNet multi-output detection, YOLO v5/v8/v11 object detection with NMS,
- * COCO 80-class / custom `labels.txt`, Depth Estimation, and fast live camera frame analysis.
+ *
+ * Crash-hardened:
+ * - Uses XNNPACK CPU acceleration only (avoids vendor NNAPI native SIGSEGV crashes on Android 12–15).
+ * - Removes deprecated `setAllowFp16PrecisionForFp32`.
+ * - Reuses direct ByteBuffers & scratch arrays across live camera frames to eliminate GC spikes and heat.
+ * - Guards recycled bitmaps, invalid dimensions, missing tensors, and OOM conditions.
  */
 class TfliteInferenceEngine : InferenceEngine {
     override val engineType: EngineType = EngineType.TFLITE
@@ -43,8 +48,12 @@ class TfliteInferenceEngine : InferenceEngine {
     private var activeModelFileBytes: Long = 0L
     @Volatile
     private var activeLabels: List<String> = ObjectDetectionDecoder.COCO_80_LABELS
-    @Volatile
+
+    // Reusable per-frame buffers (guarded by lock) to minimize GC churn during live detection
     private var pixelScratch: IntArray = IntArray(0)
+    private var byteScratch: ByteArray = ByteArray(0)
+    private var inputBufferScratch: ByteBuffer? = null
+    private var outputBufferScratch: Array<ByteBuffer?> = emptyArray()
 
     override fun residency(): EngineResidencyState =
         if (isLoaded()) EngineResidencyState.ACTIVE_IN_RAM
@@ -65,42 +74,45 @@ class TfliteInferenceEngine : InferenceEngine {
             return@withContext EngineLoadOutcome.NeedsGuardrailOverride(guard, request.model)
         }
         val file = File(request.model.localPath)
-        if (!file.exists() || !file.isFile) {
-            return@withContext EngineLoadOutcome.Failed("TFLite file not found: ${request.model.fileName}")
+        if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            return@withContext EngineLoadOutcome.Failed("TFLite file not found or empty: ${request.model.fileName}")
         }
         try {
             synchronized(lock) {
-                runCatching { interpreter?.close() }
-                interpreter = null
+                closeUnlocked()
                 val mapped = FileInputStream(file).use { fis ->
                     fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, file.length())
                 }
-                val opts = Interpreter.Options().apply {
-                    setNumThreads(request.nThreads.coerceIn(1, 8))
+                val safeThreads = request.nThreads.coerceIn(1, 4)
+                val cpuOpts = Interpreter.Options().apply {
+                    setNumThreads(safeThreads)
                     setUseXNNPACK(true)
-                    setAllowFp16PrecisionForFp32(true)
-                    setUseNNAPI(true)
                 }
-                val (createdInterp, accelTag) = runCatching {
-                    Interpreter(mapped, opts) to "NNAPI+XNNPACK"
-                }.getOrElse {
-                    val cpuOpts = Interpreter.Options().apply {
-                        setNumThreads(request.nThreads.coerceIn(1, 8))
-                        setUseXNNPACK(true)
-                        setAllowFp16PrecisionForFp32(true)
+                val createdInterp = Interpreter(mapped, cpuOpts)
+                if (createdInterp.inputTensorCount <= 0 || createdInterp.outputTensorCount <= 0) {
+                    runCatching { createdInterp.close() }
+                    return@withContext EngineLoadOutcome.Failed(
+                        "Invalid TFLite graph (missing input or output tensors): ${request.model.fileName}",
+                    )
+                }
+                if (request.category == ModelCategory.IMAGE_DETECTION) {
+                    val compatibilityErr = validateDetectionGraph(createdInterp, request.model.fileName)
+                    if (compatibilityErr != null) {
+                        runCatching { createdInterp.close() }
+                        return@withContext EngineLoadOutcome.Failed(compatibilityErr)
                     }
-                    Interpreter(mapped, cpuOpts) to "XNNPACK+FP16"
                 }
                 interpreter = createdInterp
                 mappedModel = mapped
                 activeModelId = request.model.id
                 activeModelFileBytes = file.length()
                 activeLabels = ObjectDetectionDecoder.loadLabelsForModel(file)
+                outputBufferScratch = arrayOfNulls(createdInterp.outputTensorCount)
                 EngineLoadOutcome.Loaded(
                     engineType = engineType,
                     activeModelId = request.model.id,
                     estimatedRamBytes = estimatedRamBytes(),
-                    note = "Loaded ${request.model.fileName} via TFLite mmap (${request.nThreads.coerceIn(1, 8)}T · $accelTag · ${activeLabels.size} labels)",
+                    note = "Loaded ${request.model.fileName} via TFLite mmap (${safeThreads}T · XNNPACK · ${activeLabels.size} labels)",
                 )
             }
         } catch (oom: OutOfMemoryError) {
@@ -110,14 +122,27 @@ class TfliteInferenceEngine : InferenceEngine {
                 oomTriggered = true,
             )
         } catch (t: Throwable) {
-            synchronized(lock) {
-                runCatching { interpreter?.close() }
-                interpreter = null
-                mappedModel = null
-                activeModelId = null
-                activeModelFileBytes = 0L
-            }
+            synchronized(lock) { closeUnlocked() }
             EngineLoadOutcome.Failed("TFLite load failed: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun validateDetectionGraph(interp: Interpreter, fileName: String): String? {
+        val inShape = runCatching { interp.getInputTensor(0).shape() }.getOrNull()
+        if (inShape == null || inShape.size != 4) {
+            return "$fileName is not a 4D image detector (expected [1, H, W, 3]). Use YOLOv8n (.tflite/.onnx) or SSD MobileNet (.tflite)."
+        }
+        val outCount = interp.outputTensorCount
+        if (outCount >= 3) return null // SSD MobileNet multi-output
+        val outShape = runCatching { interp.getOutputTensor(0).shape() }.getOrNull()
+        val compatibleSingle = when {
+            outShape == null -> false
+            outShape.size == 2 && outShape[1] == 6 -> true
+            outShape.size == 3 && outShape[0] == 1 && (outShape[1] in 5..200 || outShape[2] in 5..200 || outShape[2] == 6) -> true
+            else -> false
+        }
+        return if (compatibleSingle) null else {
+            "$fileName output shape ${outShape?.contentToString()} is unsupported for live detection. Use YOLOv8n (.tflite/.onnx) or SSD MobileNet (.tflite)."
         }
     }
 
@@ -126,12 +151,19 @@ class TfliteInferenceEngine : InferenceEngine {
      * Returns real decoded bounding boxes (empty list if none cross [scoreThreshold]).
      */
     fun inferFastDetection(bmp: Bitmap, scoreThreshold: Float = 0.35f): Result<List<DetectionBox>> {
-        val interp = synchronized(lock) { interpreter }
-            ?: return Result.failure(IllegalStateException("No TFLite object detection model loaded."))
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+            return Result.success(emptyList())
+        }
         return runCatching {
             synchronized(lock) {
+                val interp = interpreter
+                    ?: error("No TFLite object detection model loaded.")
+                if (interp.inputTensorCount <= 0 || interp.outputTensorCount <= 0) {
+                    error("Loaded TFLite model has no runnable tensors.")
+                }
                 val inTensor = interp.getInputTensor(0)
                 val shape = inTensor.shape()
+                // Support both NHWC [1, H, W, 3] and fallback NCHW guard
                 val h = shape.getOrElse(1) { 300 }.coerceIn(32, 640)
                 val w = shape.getOrElse(2) { 300 }.coerceIn(32, 640)
                 val inputBuffer = bitmapToTensorBuffer(
@@ -145,6 +177,24 @@ class TfliteInferenceEngine : InferenceEngine {
                 runDetectionOutputs(interp, inputBuffer, w, h, scoreThreshold)
             }
         }
+    }
+
+    private fun ensureOutputBuffer(slot: Int, capacityBytes: Int): ByteBuffer {
+        if (outputBufferScratch.size <= slot) {
+            outputBufferScratch = outputBufferScratch.copyOf(slot + 1)
+        }
+        val existing = outputBufferScratch[slot]
+        val buf = if (existing != null && existing.capacity() >= capacityBytes) {
+            existing.apply {
+                clear()
+                limit(capacityBytes)
+            }
+        } else {
+            ByteBuffer.allocateDirect(capacityBytes).order(ByteOrder.nativeOrder()).also {
+                outputBufferScratch[slot] = it
+            }
+        }
+        return buf
     }
 
     private fun runDetectionOutputs(
@@ -162,13 +212,9 @@ class TfliteInferenceEngine : InferenceEngine {
             val buffers = ArrayList<ByteBuffer>(outCount)
             for (i in 0 until outCount) {
                 val t = interp.getOutputTensor(i)
-                val elems = t.shape().fold(1) { acc, d -> acc * d.coerceAtLeast(1) }.coerceAtLeast(1)
-                val bpe = when (t.dataType()) {
-                    DataType.UINT8, DataType.INT8 -> 1
-                    DataType.INT16 -> 2
-                    else -> 4
-                }
-                val buf = ByteBuffer.allocateDirect(elems * bpe).order(ByteOrder.nativeOrder())
+                val elems = safeElementCount(t.shape())
+                val bpe = bytesPerElement(t.dataType())
+                val buf = ensureOutputBuffer(i, elems * bpe)
                 buffers.add(buf)
                 outputs[i] = buf
             }
@@ -194,13 +240,9 @@ class TfliteInferenceEngine : InferenceEngine {
         // Single-output YOLO / [N, 6] layout
         val outTensor = interp.getOutputTensor(0)
         val outShape = outTensor.shape()
-        val outElems = outShape.fold(1) { acc, d -> acc * d.coerceAtLeast(1) }.coerceAtLeast(1)
-        val bpe = when (outTensor.dataType()) {
-            DataType.UINT8, DataType.INT8 -> 1
-            DataType.INT16 -> 2
-            else -> 4
-        }
-        val outputBuf = ByteBuffer.allocateDirect(outElems * bpe).order(ByteOrder.nativeOrder())
+        val outElems = safeElementCount(outShape)
+        val bpe = bytesPerElement(outTensor.dataType())
+        val outputBuf = ensureOutputBuffer(0, outElems * bpe)
         interp.run(inputBuffer, outputBuf)
         outputBuf.rewind()
         val floats = decodeTensorToFloats(outTensor, outputBuf)
@@ -214,8 +256,17 @@ class TfliteInferenceEngine : InferenceEngine {
         )
     }
 
-    private fun decodeTensorToFloats(tensor: org.tensorflow.lite.Tensor, buf: ByteBuffer): FloatArray {
-        val elems = tensor.shape().fold(1) { acc, d -> acc * d.coerceAtLeast(1) }.coerceAtLeast(1)
+    private fun safeElementCount(shape: IntArray): Int =
+        shape.fold(1L) { acc, d -> (acc * d.coerceAtLeast(1)).coerceAtMost(8_000_000L) }.toInt().coerceAtLeast(1)
+
+    private fun bytesPerElement(type: DataType): Int = when (type) {
+        DataType.UINT8, DataType.INT8 -> 1
+        DataType.INT16 -> 2
+        else -> 4
+    }
+
+    private fun decodeTensorToFloats(tensor: Tensor, buf: ByteBuffer): FloatArray {
+        val elems = safeElementCount(tensor.shape())
         val q = tensor.quantizationParams()
         return when (tensor.dataType()) {
             DataType.UINT8 -> FloatArray(elems) {
@@ -237,28 +288,18 @@ class TfliteInferenceEngine : InferenceEngine {
         params: EngineInferParams,
     ): EngineInferResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        val prevPriority = runCatching {
-            val tid = android.os.Process.myTid()
-            val cur = android.os.Process.getThreadPriority(tid)
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
-            cur
-        }.getOrNull()
         try {
-            val interp = synchronized(lock) { interpreter }
             val bmp = (input as? ModalityData.ImageBitmap)?.bitmap
                 ?: (input as? ModalityData.MultiModalBundle)?.image
-            if (interp == null) {
-                return@withContext EngineInferResult.Failure(
-                    "No TFLite model loaded in memory. Download and activate a .tflite vision/detection model in Hub or Vault.",
-                )
-            }
-
-            val inTensor = interp.getInputTensor(0)
-            val shape = inTensor.shape() // typically [1, H, W, 3]
-            val h = shape.getOrElse(1) { 300 }.coerceIn(32, 640)
-            val w = shape.getOrElse(2) { 300 }.coerceIn(32, 640)
-
-            val resultData: ModalityData = synchronized(lock) {
+            val (resultData, dimsLabel) = synchronized(lock) {
+                val interp = interpreter
+                    ?: return@withContext EngineInferResult.Failure(
+                        "No TFLite model loaded in memory. Download and activate a .tflite vision/detection model in Hub or Vault.",
+                    )
+                val inTensor = interp.getInputTensor(0)
+                val shape = inTensor.shape()
+                val h = shape.getOrElse(1) { 300 }.coerceIn(32, 640)
+                val w = shape.getOrElse(2) { 300 }.coerceIn(32, 640)
                 val inputBuffer = bitmapToTensorBuffer(
                     bmp = bmp,
                     w = w,
@@ -267,7 +308,7 @@ class TfliteInferenceEngine : InferenceEngine {
                     scale = inTensor.quantizationParams().scale,
                     zeroPoint = inTensor.quantizationParams().zeroPoint,
                 )
-                when (category) {
+                val data = when (category) {
                     ModelCategory.IMAGE_DETECTION -> {
                         val boxes = runDetectionOutputs(interp, inputBuffer, w, h, scoreThreshold = 0.35f)
                         ModalityData.BoundingBoxes(
@@ -282,13 +323,9 @@ class TfliteInferenceEngine : InferenceEngine {
                     else -> {
                         val outTensor = interp.getOutputTensor(0)
                         val outShape = outTensor.shape()
-                        val outElems = outShape.fold(1) { acc, d -> acc * d.coerceAtLeast(1) }.coerceAtLeast(1)
-                        val bpe = when (outTensor.dataType()) {
-                            DataType.UINT8, DataType.INT8 -> 1
-                            DataType.INT16 -> 2
-                            else -> 4
-                        }
-                        val outputBuf = ByteBuffer.allocateDirect(outElems * bpe).order(ByteOrder.nativeOrder())
+                        val outElems = safeElementCount(outShape)
+                        val bpe = bytesPerElement(outTensor.dataType())
+                        val outputBuf = ensureOutputBuffer(0, outElems * bpe)
                         interp.run(inputBuffer, outputBuf)
                         outputBuf.rewind()
                         val floats = decodeTensorToFloats(outTensor, outputBuf)
@@ -304,27 +341,24 @@ class TfliteInferenceEngine : InferenceEngine {
                         }
                     }
                 }
+                data to "${w}x${h}"
             }
             EngineInferResult.Success(
                 output = resultData,
                 durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
                 engineUsed = engineType,
-                telemetryNote = "TFLite mmap XNNPACK/FP16 (${w}x${h} · ${activeLabels.size} labels)",
+                telemetryNote = "TFLite mmap XNNPACK ($dimsLabel · ${activeLabels.size} labels)",
             )
         } catch (oom: OutOfMemoryError) {
             unload("OOM during TFLite inference")
             EngineInferResult.Failure("Out of memory in TFLite — unloaded safely.", oomRecovered = true)
         } catch (t: Throwable) {
             EngineInferResult.Failure("TFLite inference error: ${t.message ?: t.javaClass.simpleName}")
-        } finally {
-            if (prevPriority != null) {
-                runCatching { android.os.Process.setThreadPriority(prevPriority) }
-            }
         }
     }
 
     /**
-     * Fast bulk `getPixels()` RGB preprocessing (~10x faster than per-pixel `getPixel()` loops).
+     * Zero-allocation-friendly bulk `getPixels()` RGB preprocessing reusing direct buffers.
      */
     private fun bitmapToTensorBuffer(
         bmp: Bitmap?,
@@ -337,74 +371,96 @@ class TfliteInferenceEngine : InferenceEngine {
         val isQuant = dataType == DataType.UINT8 || dataType == DataType.INT8
         val bytesPerElem = if (isQuant) 1 else 4
         val totalPixels = w * h
-        val buf = ByteBuffer.allocateDirect(totalPixels * 3 * bytesPerElem).order(ByteOrder.nativeOrder())
-        if (bmp == null) {
+        val neededBytes = totalPixels * 3 * bytesPerElem
+        val existing = inputBufferScratch
+        val buf = if (existing != null && existing.capacity() >= neededBytes) {
+            existing.apply {
+                clear()
+                limit(neededBytes)
+            }
+        } else {
+            ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder()).also {
+                inputBufferScratch = it
+            }
+        }
+        if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
             val count = totalPixels * 3
             if (isQuant) {
                 val fill = zeroPoint.coerceIn(0, 255).toByte()
-                val zeros = ByteArray(count) { fill }
-                buf.put(zeros)
+                if (byteScratch.size < count) byteScratch = ByteArray(count)
+                java.util.Arrays.fill(byteScratch, 0, count, fill)
+                buf.put(byteScratch, 0, count)
             } else {
-                repeat(count) { buf.putFloat(0f) }
+                val fb = buf.asFloatBuffer()
+                repeat(count) { fb.put(0f) }
             }
             buf.rewind()
             return buf
         }
         val scaled = if (bmp.width == w && bmp.height == h) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
-        if (pixelScratch.size < totalPixels) pixelScratch = IntArray(totalPixels)
-        scaled.getPixels(pixelScratch, 0, w, 0, 0, w, h)
-        when (dataType) {
-            DataType.UINT8 -> {
-                val byteArr = ByteArray(totalPixels * 3)
-                var j = 0
-                for (i in 0 until totalPixels) {
-                    val px = pixelScratch[i]
-                    byteArr[j++] = ((px shr 16) and 0xFF).toByte()
-                    byteArr[j++] = ((px shr 8) and 0xFF).toByte()
-                    byteArr[j++] = (px and 0xFF).toByte()
+        try {
+            if (pixelScratch.size < totalPixels) pixelScratch = IntArray(totalPixels)
+            scaled.getPixels(pixelScratch, 0, w, 0, 0, w, h)
+            when (dataType) {
+                DataType.UINT8 -> {
+                    val count = totalPixels * 3
+                    if (byteScratch.size < count) byteScratch = ByteArray(count)
+                    var j = 0
+                    for (i in 0 until totalPixels) {
+                        val px = pixelScratch[i]
+                        byteScratch[j++] = ((px shr 16) and 0xFF).toByte()
+                        byteScratch[j++] = ((px shr 8) and 0xFF).toByte()
+                        byteScratch[j++] = (px and 0xFF).toByte()
+                    }
+                    buf.put(byteScratch, 0, count)
                 }
-                buf.put(byteArr)
-            }
-            DataType.INT8 -> {
-                val effScale = if (scale > 0f) scale else 1f / 255f
-                val byteArr = ByteArray(totalPixels * 3)
-                var j = 0
-                for (i in 0 until totalPixels) {
-                    val px = pixelScratch[i]
-                    val r = (px shr 16) and 0xFF
-                    val g = (px shr 8) and 0xFF
-                    val b = px and 0xFF
-                    byteArr[j++] = (((r / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
-                    byteArr[j++] = (((g / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
-                    byteArr[j++] = (((b / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
+                DataType.INT8 -> {
+                    val effScale = if (scale > 0f) scale else 1f / 255f
+                    val count = totalPixels * 3
+                    if (byteScratch.size < count) byteScratch = ByteArray(count)
+                    var j = 0
+                    for (i in 0 until totalPixels) {
+                        val px = pixelScratch[i]
+                        val r = (px shr 16) and 0xFF
+                        val g = (px shr 8) and 0xFF
+                        val b = px and 0xFF
+                        byteScratch[j++] = (((r / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
+                        byteScratch[j++] = (((g / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
+                        byteScratch[j++] = (((b / 255f) / effScale) + zeroPoint).toInt().coerceIn(-128, 127).toByte()
+                    }
+                    buf.put(byteScratch, 0, count)
                 }
-                buf.put(byteArr)
-            }
-            else -> {
-                val fb = buf.asFloatBuffer()
-                for (i in 0 until totalPixels) {
-                    val px = pixelScratch[i]
-                    fb.put(((px shr 16) and 0xFF) / 255f)
-                    fb.put(((px shr 8) and 0xFF) / 255f)
-                    fb.put((px and 0xFF) / 255f)
+                else -> {
+                    val fb = buf.asFloatBuffer()
+                    for (i in 0 until totalPixels) {
+                        val px = pixelScratch[i]
+                        fb.put(((px shr 16) and 0xFF) / 255f)
+                        fb.put(((px shr 8) and 0xFF) / 255f)
+                        fb.put((px and 0xFF) / 255f)
+                    }
                 }
             }
+        } finally {
+            if (scaled != bmp) scaled.recycle()
         }
-        if (scaled != bmp) scaled.recycle()
         buf.rewind()
         return buf
     }
 
+    private fun closeUnlocked() {
+        runCatching { interpreter?.close() }
+        interpreter = null
+        mappedModel = null
+        activeModelId = null
+        activeModelFileBytes = 0L
+        activeLabels = ObjectDetectionDecoder.COCO_80_LABELS
+        inputBufferScratch = null
+        outputBufferScratch = emptyArray()
+    }
+
     override suspend fun unload(reason: String) {
         withContext(Dispatchers.IO) {
-            synchronized(lock) {
-                runCatching { interpreter?.close() }
-                interpreter = null
-                mappedModel = null
-                activeModelId = null
-                activeModelFileBytes = 0L
-                activeLabels = ObjectDetectionDecoder.COCO_80_LABELS
-            }
+            synchronized(lock) { closeUnlocked() }
         }
     }
 }

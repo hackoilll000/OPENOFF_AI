@@ -527,18 +527,32 @@ object RecommendedModels {
             searchQuery = "onnx-community/depth-anything-v2-small",
         ),
         preset(
-            title = "YOLOv8n Object Detect (TFLite)",
-            tagline = "Real-time hardware-accelerated XNNPACK object detection",
-            minFreeRamMb = 150L,
-            repoId = "Xenova/yolos-tiny",
-            fileName = "onnx/model_quantized.onnx",
-            sizeBytes = 12_000_000L,
-            quantLabel = "ONNX-Q8",
+            title = "YOLOv8n Live Detect (TFLite FP16)",
+            tagline = "Verified live camera detector · XNNPACK · ~6 MB",
+            minFreeRamMb = 120L,
+            repoId = "SpotLab/YOLOv8Detection",
+            fileName = "yolov8n_saved_model/yolov8n_float16.tflite",
+            sizeBytes = 6_400_000L,
+            quantLabel = "TFLITE-FP16",
             category = ModelCategory.VISION_TOOLS,
             speedRank = 1,
             isEasyOptimized = true,
             isDirectDownload = false,
-            searchQuery = "Xenova/yolos-tiny",
+            searchQuery = "SpotLab/YOLOv8Detection",
+        ),
+        preset(
+            title = "YOLOv8n Live Detect (ONNX)",
+            tagline = "Verified live camera detector · single-output [1,84,8400] · ~12 MB",
+            minFreeRamMb = 160L,
+            repoId = "Kalray/yolov8",
+            fileName = "yolov8n.onnx",
+            sizeBytes = 12_800_000L,
+            quantLabel = "ONNX",
+            category = ModelCategory.VISION_TOOLS,
+            speedRank = 2,
+            isEasyOptimized = true,
+            isDirectDownload = false,
+            searchQuery = "Kalray/yolov8",
         ),
         preset(
             title = "Real-ESRGAN x4 (ONNX)",
@@ -549,11 +563,29 @@ object RecommendedModels {
             sizeBytes = 22_000_000L,
             quantLabel = "ONNX-Q8",
             category = ModelCategory.VISION_TOOLS,
-            speedRank = 2,
+            speedRank = 3,
             isEasyOptimized = true,
             isDirectDownload = false,
             searchQuery = "Xenova/swin2SR-classical-sr-x2-64",
         ),
+    )
+
+    /**
+     * ONLY verified single-file object detection models compatible with LocalVault's
+     * Live Camera Object Vision (`TfliteInferenceEngine` / `OnnxInferenceEngine` +
+     * `ObjectDetectionDecoder`). Do NOT add VLMs, depth, upscale, or DETR/YOLOS models here.
+     */
+    val workingLiveDetectionPresets: List<RecommendedModelPreset> by lazy {
+        allCategoryPresets.filter {
+            it.category == ModelCategory.VISION_TOOLS &&
+                it.file.repoId in setOf("SpotLab/YOLOv8Detection", "Kalray/yolov8")
+        }
+    }
+
+    val incompatibleLiveVisionNames: List<String> = listOf(
+        "SmolVLM / Qwen2-VL (.gguf photo Q&A only)",
+        "Xenova/yolos-tiny (transformer multi-output, unsupported)",
+        "Depth Anything / Swin2SR (depth & upscale, not detectors)",
     )
 
     val orderedCategories: List<ModelCategory> = listOf(

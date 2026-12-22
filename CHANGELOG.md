@@ -17,8 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - Upgraded `README.md`, `APK_Release/README.md`, `CONTRIBUTING.md`, and `SECURITY.md` to accurately reflect `v1.3.6` (`versionCode: 9`), verified runtime dependencies, and honest native/signing status.
 
 ### Verified Artifact
-- `APK_Release/LocalVault-v1.3.6.apk` (`26,087,455` bytes / ~25 MB, `dist`, `arm64-v8a`, R8-minified, resource-shrunk)
-- SHA-256: `aa43572e95c8ec872583974ddbf7213854c99b1e0c12d9d1e37987517c95241b`
+- `APK_Release/LocalVault-v1.3.6.apk` (`26,092,891` bytes / ~25 MB, `dist`, `arm64-v8a`, R8-minified, resource-shrunk)
+- SHA-256: `10afd15a3bb2d22b7322662a6d5571f0e1b127f0f05b211bb4dbb95293adcb92`
 - Known local build notes: `NATIVE_CORE_ENABLED=false` locally (absent `stable-diffusion.cpp/src/`); signed with `debugConfig`.
 
 ## [1.3.0] — Earlier Milestone (`versionCode: 3`)

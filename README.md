@@ -20,8 +20,9 @@
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Telemetry-10B981?style=for-the-badge&labelColor=141619)](SECURITY.md)
 [![License File: MIT](https://img.shields.io/badge/LICENSE-MIT*-F5F1E8?style=for-the-badge&labelColor=141619)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-D4AF37?style=for-the-badge&labelColor=141619)](CONTRIBUTING.md)
+[![Subscribe on YouTube](https://img.shields.io/badge/Subscribe-TRB%20FireOps-FF0000?style=for-the-badge&logo=youtube&logoColor=white&labelColor=CC0000)](https://www.youtube.com/@trbfireops?sub_confirmation=1)
 
-[Download APK](#apk-download--verification) · [Features](#key-features) · [Screenshots](#screenshots) · [Build from Source](#build-from-source) · [Store Compatibility](docs/DISTRIBUTION_COMPATIBILITY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Download APK](#apk-download--verification) · [Features](#key-features) · [Screenshots](#screenshots) · [Build from Source](#build-from-source) · [Store Compatibility](docs/DISTRIBUTION_COMPATIBILITY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [YouTube](https://www.youtube.com/@trbfireops?sub_confirmation=1)
 
 </div>
 
@@ -55,15 +56,15 @@ Once you download or import a compatible model file, **inference runs entirely o
 | **Version** | `1.3.6` (`versionCode: 9`) |
 | **Build Variant** | `dist` (R8-minified, resource-shrunk) |
 | **ABI** | `arm64-v8a` |
-| **Size** | **~25 MB** (`26,087,455` bytes) |
+| **Size** | **~25 MB** (`26,092,891` bytes) |
 | **Min / Target SDK** | Android 8.0 (API 26) / API 37 |
-| **SHA-256 Checksum** | `aa43572e95c8ec872583974ddbf7213854c99b1e0c12d9d1e37987517c95241b` |
+| **SHA-256 Checksum** | `10afd15a3bb2d22b7322662a6d5571f0e1b127f0f05b211bb4dbb95293adcb92` |
 | **Checksums File** | [`APK_Release/SHA256SUMS.txt`](APK_Release/SHA256SUMS.txt) |
 | **APK Signature (v2)** | `CN=Android Debug, O=Android, C=US` (`958846f34641c028bb7f5558f9fa0e10b91d4756ff49b5912b3b79b8978ca980`) |
 
 ```bash
 sha256sum APK_Release/LocalVault-v1.3.6.apk
-# Expected: aa43572e95c8ec872583974ddbf7213854c99b1e0c12d9d1e37987517c95241b
+# Expected: 10afd15a3bb2d22b7322662a6d5571f0e1b127f0f05b211bb4dbb95293adcb92
 ```
 
 ---
@@ -272,7 +273,7 @@ Yes! Open a [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) or pull request 
 
 ## Disclaimer, Credits & License
 
-Originally created by **Ayush Mondal** (YouTube: **TRB FireOps**, December 19, 2026).  
+Originally created by **Ayush Mondal** (YouTube: [**TRB FireOps — Subscribe**](https://www.youtube.com/@trbfireops?sub_confirmation=1), December 19, 2026).  
 Maintainers do **not** host, train, censor, endorse, or distribute third-party AI model weights. See [`DISCLAIMER.md`](DISCLAIMER.md) and [`NOTICE`](NOTICE) for full notices and third-party attributions.
 
 Repository license file: [`LICENSE`](LICENSE) (MIT License — see audit note above regarding conflicting wording in `NOTICE` and `DISCLAIMER.md`).

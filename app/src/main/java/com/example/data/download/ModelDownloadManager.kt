@@ -670,8 +670,9 @@ class ModelDownloadManager(
                             if (attempts < MAX_RETRIES) delay(computeBackoffMs(attempts))
                         }
                     }
-                    if (chunkDone.get(idx) < chunk.totalLength && lastErr != null) {
-                        throw lastErr!!
+                    val err = lastErr
+                    if (chunkDone.get(idx) < chunk.totalLength && err != null) {
+                        throw err
                     }
                 }
             }

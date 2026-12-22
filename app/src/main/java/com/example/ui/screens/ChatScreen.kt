@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -83,12 +85,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1116,8 +1118,8 @@ private fun ChatBubble(
 ) {
     val colors = VaultTheme.colors
     val view = LocalView.current
+    val bubbleContext = LocalContext.current
     val isUser = msg.role == "user"
-    val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -1205,7 +1207,7 @@ private fun ChatBubble(
                                 .clip(CircleShape)
                                 .border(1.5.dp, colors.inkPrimary, CircleShape),
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(id = R.string.developer_name),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -1216,6 +1218,40 @@ private fun ChatBubble(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.slateSecondary,
                             )
+                        }
+                        val ytSubscribeUrl = stringResource(id = R.string.developer_youtube_url)
+                        val ytSubscribeCd = stringResource(id = R.string.cd_youtube_subscribe)
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ytSubscribeUrl)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    bubbleContext.startActivity(intent)
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = com.example.ui.theme.YouTubeRed,
+                            modifier = Modifier
+                                .testTag("chat_youtube_subscribe_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = ytSubscribeCd,
+                                    tint = com.example.ui.theme.YouTubeOnRed,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Subscribe",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = com.example.ui.theme.YouTubeOnRed,
+                                )
+                            }
                         }
                     }
                 }
@@ -1234,7 +1270,8 @@ private fun ChatBubble(
                         IconButton(
                             onClick = {
                                 FeedbackController.onCopy(view)
-                                clipboard.setText(AnnotatedString(msg.content))
+                                bubbleContext.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Message", msg.content))
                                 copied = true
                             },
                             modifier = Modifier.testTag("copy_user_message_btn"),
@@ -1283,7 +1320,8 @@ private fun ChatBubble(
                             IconButton(
                                 onClick = {
                                     FeedbackController.onCopy(view)
-                                    clipboard.setText(AnnotatedString(msg.content))
+                                    bubbleContext.getSystemService(ClipboardManager::class.java)
+                                        ?.setPrimaryClip(ClipData.newPlainText("Message", msg.content))
                                     copied = true
                                 },
                                 modifier = Modifier.testTag("copy_message_btn"),

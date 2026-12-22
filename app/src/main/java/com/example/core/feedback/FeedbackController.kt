@@ -1,7 +1,6 @@
 package com.example.core.feedback
 
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 
@@ -43,12 +42,7 @@ object FeedbackController {
     private fun perform(view: View?, modernConstant: Int) {
         if (!hapticsEnabled || !com.example.core.performance.UiPerformanceProfile.current.allowHaptics || view == null) return
         runCatching {
-            val sysEnabled = Settings.System.getInt(
-                view.context.contentResolver,
-                Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                1,
-            ) == 1
-            if (sysEnabled && view.isHapticFeedbackEnabled) {
+            if (view.isHapticFeedbackEnabled) {
                 view.performHapticFeedback(modernConstant)
             }
         }

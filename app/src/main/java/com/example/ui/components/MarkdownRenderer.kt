@@ -41,7 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -665,7 +667,7 @@ private fun MarkdownCodeBlockCard(
     isClosed: Boolean,
 ) {
     val colors = VaultTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val highlighted = remember(code) { highlightCodeSyntax(code) }
 
@@ -705,7 +707,8 @@ private fun MarkdownCodeBlockCard(
                 )
                 IconButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(code))
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Code", code))
                         copied = true
                     },
                     modifier = Modifier.testTag("copy_code_btn"),
@@ -881,7 +884,7 @@ This app was built by **Ayush Mondal**, a **14-year-old** independent developer 
 
 - **Developer:** Ayush Mondal
 - **Age:** 14 years old
-- **YouTube Channel:** **TRB FireOps**
+- **YouTube Channel:** [**TRB FireOps — Subscribe**](https://www.youtube.com/@trbfireops?sub_confirmation=1)
 - **Photo Clicked & App Built:** December 19, 2026
 - **Mission:** Run open-source GGUF AI models **100% offline** on Android with complete privacy, zero cloud tracking, and smooth mobile performance.
 

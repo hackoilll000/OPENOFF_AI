@@ -149,7 +149,7 @@ abstract class LocalVaultDatabase : RoomDatabase() {
                     LocalVaultDatabase::class.java,
                     "localvault_encrypted.db",
                 ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration()
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also { INSTANCE = it }
             }
     }

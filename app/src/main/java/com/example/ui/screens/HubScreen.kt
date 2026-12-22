@@ -526,6 +526,94 @@ fun HubScreen(
                 }
             }
 
+            // Explicit verified working list for Live Camera Object Vision inside Vision & Vision AI tabs
+            if (activeCategory == ModelCategory.VISION || activeCategory == ModelCategory.VISION_TOOLS) {
+                item(key = "working_live_camera_models_card") {
+                    CreamCard(modifier = Modifier.testTag("hub_live_vision_working_list")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Working Live Camera Models (Only)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkPrimary,
+                                )
+                                Text(
+                                    text = "Use ONLY these models in Studio → Live Object Vision",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.slateSecondary,
+                                )
+                            }
+                            Surface(shape = RoundedCornerShape(999.dp), color = colors.optimalBg) {
+                                Text(
+                                    text = "Verified",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.optimalFg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RecommendedModels.workingLiveDetectionPresets.forEachIndexed { idx, preset ->
+                                val file = preset.file
+                                val taskId = "${file.repoId}::${file.fileName}"
+                                val task = downloadTasks[taskId]
+                                    ?: downloadTasks.values.firstOrNull {
+                                        it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                            it.status != DownloadStatus.CANCELLED
+                                    }
+                                val activeTaskId = task?.id ?: taskId
+                                val isInstalled = taskId in installedIds ||
+                                    task?.status == DownloadStatus.COMPLETED ||
+                                    installedModels.any {
+                                        it.repoId.equals(file.repoId, ignoreCase = true) &&
+                                            (it.fileName.endsWith(".tflite", true) || it.fileName.endsWith(".onnx", true))
+                                    }
+                                val decision = evaluateFit(file.sizeBytes, null)
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = preset.tagline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedCaption,
+                                    )
+                                    HubFileRow(
+                                        file = file,
+                                        task = task,
+                                        isInstalled = isInstalled,
+                                        inspected = hubState.inspectedHeaders[file.downloadUrl],
+                                        inspecting = hubState.inspectingUrl == file.downloadUrl,
+                                        isResolving = hubState.resolvingPresetKey == taskId,
+                                        decision = decision,
+                                        downloadTestTag = "hub_live_working_dl_$idx",
+                                        onInspect = { onInspectHeader(file) },
+                                        onDownload = { triggerPresetDownloadWithFeedback(preset) },
+                                        onPause = { onPauseDownload(activeTaskId) },
+                                        onRetry = { onRetryDownload(activeTaskId) },
+                                        onCancel = { onCancelDownload(activeTaskId) },
+                                        onOpenVault = onOpenVault,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Note: SmolVLM & Qwen2-VL (.gguf) are for photo Q&A in Chat — they do NOT run live camera bounding boxes. Also avoid Xenova/yolos-tiny (unsupported output layout).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedCaption,
+                        )
+                    }
+                }
+            }
+
             if (hubState.isSearching) {
                 items(3, key = { "shimmer_$it" }, contentType = { "shimmer" }) {
                     ShimmerModelCard()

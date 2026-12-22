@@ -80,12 +80,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
@@ -203,7 +203,7 @@ class MainActivity : ComponentActivity() {
                             title = "Previous Crash Log",
                             trace = previousCrash,
                             onContinue = {
-                                runCatching { previousCrashFile?.delete() }
+                                runCatching { previousCrashFile.delete() }
                                 dismissedCrash = true
                             },
                             continueLabel = "Clear & Open App",
@@ -268,7 +268,7 @@ private fun CrashDiagnosticScreen(
     continueLabel: String,
 ) {
     val colors = VaultTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -311,7 +311,10 @@ private fun CrashDiagnosticScreen(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     GunmetalOutlinedButton(
                         text = "Copy Log",
-                        onClick = { clipboard.setText(AnnotatedString(trace)) },
+                        onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("LocalVault Crash Log", trace))
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.padding(4.dp))
