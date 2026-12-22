@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "1.0",
+  "appName": "LocalVault",
+  "editionName": "OPENOFF AI (LocalVault Edition)",
+  "applicationId": "com.aistudio.localvault.qzrmxk",
+  "namespace": "com.example",
+  "version": {
+    "name": "1.3.6",
+    "code": 9,
+    "sourceFile": "version.properties"
+  },
+  "android": {
+    "minSdk": 26,
+    "targetSdk": 37,
+    "compileSdk": 37,
+    "supportedAbisInDistApk": ["arm64-v8a"],
+    "supportedAbisInMultiAbiDebugBuild": ["arm64-v8a", "armeabi-v7a", "x86_64"],
+    "elf16KbAlignedNote": "librnllama*.so, libonnxruntime.so, and AndroidX .so files are 16 KB aligned; libonnxruntime4j_jni.so and libtensorflowlite_jni.so from upstream AARs are currently 4 KB aligned."
+  },
+  "categories": ["Productivity", "Tools", "Science & Education"],
+  "summary": "Offline Android AI runner for local GGUF, ONNX & TFLite models with zero telemetry.",
+  "description": "Privacy-first, offline-capable Android AI model runner powered by Kotlin, Jetpack Compose (Material 3), llama.cpp, ONNX Runtime, and TensorFlow Lite.",
+  "license": {
+    "spdxFile": "MIT",
+    "licenseFile": "LICENSE",
+    "auditWarning": "LICENSE contains MIT License text, while NOTICE and DISCLAIMER.md currently include conflicting 'All Rights Reserved' statements. Maintainer should align these files before F-Droid or IzzyOnDroid submission."
+  },
+  "repository": {
+    "url": "https://github.com/hackoilll000/OPENOFF_AI",
+    "defaultBranch": "main",
+    "issueTracker": "https://github.com/hackoilll000/OPENOFF_AI/issues",
+    "securityPolicy": "SECURITY.md",
+    "changelog": "CHANGELOG.md",
+    "fastlaneMetadataDir": "fastlane/metadata/android/en-US"
+  },
+  "artifact": {
+    "variant": "dist",
+    "path": "APK_Release/LocalVault-v1.3.6.apk",
+    "sizeBytes": 26087455,
+    "sha256": "aa43572e95c8ec872583974ddbf7213854c99b1e0c12d9d1e37987517c95241b",
+    "checksumFile": "APK_Release/SHA256SUMS.txt",
+    "signing": {
+      "scheme": "APK Signature Scheme v2",
+      "certificateDn": "CN=Android Debug, O=Android, C=US",
+      "certificateSha256": "958846f34641c028bb7f5558f9fa0e10b91d4756ff49b5912b3b79b8978ca980",
+      "isProductionReleaseKey": false,
+      "note": "Current dist build uses debugConfig for local sideloading. Generate and store a dedicated production release keystore offline before public store submissions."
+    },
+    "nativeCoreEnabled": false,
+    "bundledNativeRuntimes": ["llama.cpp (librnllama*.so)", "ONNX Runtime 1.21.0", "TensorFlow Lite 2.16.1"]
+  },
+  "privacy": {
+    "zeroTelemetry": true,
+    "firebaseRuntimeDeps": false,
+    "adsOrTrackers": false,
+    "autoBackupEnabled": false,
+    "cleartextTrafficAllowed": false,
+    "broadStoragePermissions": false,
+    "optionalNetworkDomainAllowlist": ["huggingface.co", "hf.co", "cloudfront.net", "amazonaws.com", "r2.cloudflarestorage.com", "storage.googleapis.com"]
+  },
+  "maintainer": {
+    "name": "Ayush Mondal",
+    "channel": "TRB FireOps",
+    "createdDate": "2026-12-19"
+  }
+}

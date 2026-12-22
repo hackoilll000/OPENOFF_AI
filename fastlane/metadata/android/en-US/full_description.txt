@@ -1,0 +1,20 @@
+LocalVault (OPENOFF AI) is a privacy-first, offline-capable Android AI model runner built with Kotlin, Jetpack Compose (Material 3), and on-device inference runtimes.
+
+Run compatible open-weight AI models directly on your Android hardware without cloud accounts, API keys, ads, or analytics SDKs.
+
+Key Features:
+- Offline LLM Inference: Run quantized GGUF models locally using bundled multi-ABI llama.cpp (arm64-v8a in optimized dist builds).
+- Multi-Runtime Support: Bundles llama.cpp (0.5.3), ONNX Runtime (1.21.0), and TensorFlow Lite (2.16.1) for text, audio, and vision pipelines.
+- CameraX Live Detection: Optional on-device detection screen using CameraX and TFLite models (camera permission requested only when used).
+- Hugging Face Model Hub: Browse, inspect remote GGUF headers via HTTP Range requests, and download user-selected models with resumable foreground downloads and SHA-256 verification.
+- Local Model Import: Import your own .gguf, .onnx, or .tflite files using Android Storage Access Framework (SAF) with zero broad storage permissions.
+- Strict Offline Vault Lock: Toggle the top-bar Offline / Vault Lock to block all outbound OkHttp requests inside the app process.
+- Encrypted Local Storage: Chat sessions, drafts, system prompts, and optional Hugging Face tokens are encrypted at rest with AES-256-GCM using Android Keystore. Auto Backup is disabled.
+- Hardware-Aware Guardrails: Inspects RAM, CPU cores, SIMD capabilities, and thermals; caps context length safely and supports mmap/zRAM budgeting with optional override.
+- Adaptive UI & Customization: Gunmetal Cream (default dark), Light, System, and AMOLED themes, 9 accent presets (Signature, Obsidian Gold, Rose Quartz, Deep Emerald, Monochrome, Electric Slate, Nordic Ice, Amber Sand, Cyber Mint), and 4 graphics modes (Auto, Smooth, Fast, Optimize).
+- Android Polish: Splash screen, launcher shortcuts, Home Screen widget, ACTION_SEND share target, off-main-thread Markdown rendering with syntax highlighting, and local diagnostic logs.
+
+Important Notes:
+- No AI model weights are bundled in the APK. Users download or import models separately and are responsible for model licenses.
+- No Firebase, analytics, crash-reporting, or ad SDKs are included in runtime dependencies.
+- Local pre-built APKs do not include liblocalvault_core.so (stable-diffusion.cpp / whisper.cpp); full native diffusion and Whisper C++ builds require vendoring those sources with Android NDK r27 and CMake 3.22.1.

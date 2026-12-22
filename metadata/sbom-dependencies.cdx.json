@@ -1,0 +1,54 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-22T07:35:00Z",
+    "component": {
+      "type": "application",
+      "name": "LocalVault",
+      "group": "com.aistudio.localvault",
+      "version": "1.3.6",
+      "description": "Offline-capable Android AI model runner (distRuntimeClasspath direct dependencies)",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    }
+  },
+  "components": [
+    { "type": "library", "group": "androidx.activity", "name": "activity-compose", "version": "1.10.1", "purl": "pkg:maven/androidx.activity/activity-compose@1.10.1", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.camera", "name": "camera-camera2", "version": "1.5.0", "purl": "pkg:maven/androidx.camera/camera-camera2@1.5.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.camera", "name": "camera-core", "version": "1.5.0", "purl": "pkg:maven/androidx.camera/camera-core@1.5.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.camera", "name": "camera-lifecycle", "version": "1.5.0", "purl": "pkg:maven/androidx.camera/camera-lifecycle@1.5.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.camera", "name": "camera-view", "version": "1.5.0", "purl": "pkg:maven/androidx.camera/camera-view@1.5.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose", "name": "compose-bom", "version": "2026.06.01", "purl": "pkg:maven/androidx.compose/compose-bom@2026.06.01", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.material", "name": "material-icons-core", "version": "1.7.8", "purl": "pkg:maven/androidx.compose.material/material-icons-core@1.7.8", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.material", "name": "material-icons-extended", "version": "1.7.8", "purl": "pkg:maven/androidx.compose.material/material-icons-extended@1.7.8", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.material3", "name": "material3", "version": "1.4.0", "purl": "pkg:maven/androidx.compose.material3/material3@1.4.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.ui", "name": "ui", "version": "1.11.4", "purl": "pkg:maven/androidx.compose.ui/ui@1.11.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.ui", "name": "ui-graphics", "version": "1.11.4", "purl": "pkg:maven/androidx.compose.ui/ui-graphics@1.11.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.compose.ui", "name": "ui-tooling-preview", "version": "1.11.4", "purl": "pkg:maven/androidx.compose.ui/ui-tooling-preview@1.11.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.core", "name": "core-ktx", "version": "1.18.0", "purl": "pkg:maven/androidx.core/core-ktx@1.18.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.core", "name": "core-splashscreen", "version": "1.0.1", "purl": "pkg:maven/androidx.core/core-splashscreen@1.0.1", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.datastore", "name": "datastore-preferences", "version": "1.1.7", "purl": "pkg:maven/androidx.datastore/datastore-preferences@1.1.7", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.lifecycle", "name": "lifecycle-runtime-compose", "version": "2.9.4", "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-compose@2.9.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.lifecycle", "name": "lifecycle-runtime-ktx", "version": "2.9.4", "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-ktx@2.9.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.lifecycle", "name": "lifecycle-viewmodel-compose", "version": "2.9.4", "purl": "pkg:maven/androidx.lifecycle/lifecycle-viewmodel-compose@2.9.4", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.room", "name": "room-ktx", "version": "2.7.0", "purl": "pkg:maven/androidx.room/room-ktx@2.7.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.room", "name": "room-runtime", "version": "2.7.0", "purl": "pkg:maven/androidx.room/room-runtime@2.7.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "androidx.work", "name": "work-runtime-ktx", "version": "2.10.0", "purl": "pkg:maven/androidx.work/work-runtime-ktx@2.10.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "com.microsoft.onnxruntime", "name": "onnxruntime-android", "version": "1.21.0", "purl": "pkg:maven/com.microsoft.onnxruntime/onnxruntime-android@1.21.0", "licenses": [{ "license": { "id": "MIT" } }] },
+    { "type": "library", "group": "com.squareup.moshi", "name": "moshi-kotlin", "version": "1.15.2", "purl": "pkg:maven/com.squareup.moshi/moshi-kotlin@1.15.2", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "com.squareup.okhttp3", "name": "okhttp", "version": "4.12.0", "purl": "pkg:maven/com.squareup.okhttp3/okhttp@4.12.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "com.squareup.retrofit2", "name": "converter-moshi", "version": "2.12.0", "purl": "pkg:maven/com.squareup.retrofit2/converter-moshi@2.12.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "com.squareup.retrofit2", "name": "retrofit", "version": "2.12.0", "purl": "pkg:maven/com.squareup.retrofit2/retrofit@2.12.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "io.coil-kt", "name": "coil-compose", "version": "2.7.0", "purl": "pkg:maven/io.coil-kt/coil-compose@2.7.0", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "io.github.ljcamargo", "name": "llamacpp-kotlin", "version": "0.5.3", "purl": "pkg:maven/io.github.ljcamargo/llamacpp-kotlin@0.5.3", "licenses": [{ "license": { "id": "MIT" } }] },
+    { "type": "library", "group": "org.jetbrains.kotlin", "name": "kotlin-stdlib", "version": "2.4.21", "purl": "pkg:maven/org.jetbrains.kotlin/kotlin-stdlib@2.4.21", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "org.jetbrains.kotlinx", "name": "kotlinx-coroutines-android", "version": "1.10.2", "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-android@1.10.2", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "org.jetbrains.kotlinx", "name": "kotlinx-coroutines-core", "version": "1.10.2", "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-core@1.10.2", "licenses": [{ "license": { "id": "Apache-2.0" } }] },
+    { "type": "library", "group": "org.tensorflow", "name": "tensorflow-lite", "version": "2.16.1", "purl": "pkg:maven/org.tensorflow/tensorflow-lite@2.16.1", "licenses": [{ "license": { "id": "Apache-2.0" } }] }
+  ]
+}

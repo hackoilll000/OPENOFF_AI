@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a crash, inference error, UI issue, or distribution problem in LocalVault.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **LocalVault**! Please redact any personal prompts or Hugging Face tokens before posting logs.
+  - type: input
+    id: version
+    attributes:
+      label: App Version & APK Source
+      placeholder: "e.g., v1.3.6 (versionCode 9) from APK_Release/ or custom NDK build"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device Model, SoC, ABI & Android Version
+      placeholder: "e.g., Pixel 7 / Tensor G2 / arm64-v8a / Android 15 (API 35)"
+    validations:
+      required: true
+  - type: input
+    id: ram_storage
+    attributes:
+      label: Total RAM / Free RAM / Free Storage
+      placeholder: "e.g., 8 GB RAM (3.4 GB free), 22 GB free storage"
+    validations:
+      required: false
+  - type: input
+    id: model
+    attributes:
+      label: Model Repo, File & Format (if applicable)
+      placeholder: "e.g., Qwen2.5-1.5B-Instruct-Q4_K_M.gguf (GGUF / ONNX / TFLite)"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Local Diagnostic Log (optional)
+      description: Copy from Monitor -> Local Diagnostic Log (redacted).
+      render: text

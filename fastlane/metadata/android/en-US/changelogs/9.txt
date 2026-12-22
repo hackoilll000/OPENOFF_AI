@@ -1,0 +1,7 @@
+v1.3.6 (versionCode 9)
+- Updated app distribution metadata (Fastlane, F-Droid readiness audit, SBOM, compatibility matrix).
+- Added Optimize zero-FX graphics mode for reduced lag, animations, sound effects, and haptics.
+- Added Nordic Ice, Amber Sand, and Cyber Mint accent presets plus high-contrast snackbar styling.
+- Added parallel HTTP Range downloads, tab state caching, and CameraX live object detection screen.
+- Strict native build CI gate configured with NDK r27 and CMake 3.22.1.
+- Note: Local APK_Release build targets arm64-v8a with bundled llama.cpp, ONNX Runtime, and TFLite (NATIVE_CORE_ENABLED=false locally).

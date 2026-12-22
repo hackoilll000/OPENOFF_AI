@@ -1,0 +1,132 @@
+name: Distribution & Metadata Validation
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  validate-distribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate Fastlane metadata & centralized JSON
+        run: |
+          test -f fastlane/metadata/android/en-US/title.txt
+          test -f fastlane/metadata/android/en-US/short_description.txt
+          test -f fastlane/metadata/android/en-US/full_description.txt
+          test -f fastlane/metadata/android/en-US/images/icon.png
+          python3 - <<'PY'
+          import json, pathlib, re
+
+          # Validate JSON metadata & SBOM parse cleanly
+          meta = json.loads(pathlib.Path("metadata/app-metadata.json").read_text())
+          sbom = json.loads(pathlib.Path("metadata/sbom-dependencies.cdx.json").read_text())
+          assert meta["applicationId"] == "com.aistudio.localvault.qzrmxk"
+          assert sbom["bomFormat"] == "CycloneDX"
+
+          # Verify version.properties matches metadata/app-metadata.json and Fastlane changelog
+          vp = dict(
+              line.split("=", 1)
+              for line in pathlib.Path("version.properties").read_text().splitlines()
+              if "=" in line and not line.strip().startswith("#")
+          )
+          ver_name = f"{vp['VERSION_MAJOR'].strip()}.{vp['VERSION_MINOR'].strip()}.{vp['VERSION_PATCH'].strip()}"
+          ver_code = int(vp["VERSION_CODE"].strip())
+          assert meta["version"]["name"] == ver_name, f"Metadata version {meta['version']['name']} != {ver_name}"
+          assert meta["version"]["code"] == ver_code, f"Metadata code {meta['version']['code']} != {ver_code}"
+          changelog_path = pathlib.Path(f"fastlane/metadata/android/en-US/changelogs/{ver_code}.txt")
+          assert changelog_path.exists(), f"Missing Fastlane changelog: {changelog_path}"
+
+          short_desc = pathlib.Path("fastlane/metadata/android/en-US/short_description.txt").read_text().strip()
+          assert len(short_desc) <= 80, f"short_description.txt exceeds 80 chars ({len(short_desc)})"
+
+          title = pathlib.Path("fastlane/metadata/android/en-US/title.txt").read_text().strip()
+          assert len(title) <= 30, f"title.txt exceeds 30 chars ({len(title)})"
+          print(f"OK: Validated metadata for LocalVault v{ver_name} (code {ver_code})")
+          PY
+
+      - name: Verify zero forbidden runtime dependencies in app/build.gradle.kts
+        run: |
+          ! grep -En '^\s*implementation\(.*(firebase|play-services|crashlytics|admob|analytics)' app/build.gradle.kts || {
+            echo "ERROR: Forbidden telemetry/GMS runtime implementation detected!"
+            exit 1
+          }
+          echo "OK: Zero active Firebase/GMS/Ads implementation dependencies."
+
+      - name: Verify APK checksums & 16 KB ELF page alignment (if APK present)
+        run: |
+          APK=$(ls APK_Release/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$APK" ] && [ -f APK_Release/SHA256SUMS.txt ]; then
+            (cd APK_Release && sha256sum -c SHA256SUMS.txt)
+            python3 - "$APK" <<'PY'
+          import sys, zipfile, struct
+          apk = sys.argv[1]
+          warnings = []
+          with zipfile.ZipFile(apk) as z:
+              for name in sorted(z.namelist()):
+                  if name.endswith(".so"):
+                      data = z.read(name)
+                      if data[:4] == b"\x7fELF" and data[4] == 2:
+                          e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                          e_phentsize = struct.unpack_from("<H", data, 54)[0]
+                          e_phnum = struct.unpack_from("<H", data, 56)[0]
+                          aligns = [
+                              struct.unpack_from("<Q", data, e_phoff + i * e_phentsize + 48)[0]
+                              for i in range(e_phnum)
+                              if struct.unpack_from("<I", data, e_phoff + i * e_phentsize)[0] == 1
+                          ]
+                          if aligns and min(aligns) < 16384:
+                              warnings.append(f"{name}: min PT_LOAD align={hex(min(aligns))}")
+          if warnings:
+              print("WARNING: Non-16KB-aligned native libraries found:")
+              for w in warnings:
+                  print("  -", w)
+          else:
+              print("OK: All 64-bit ELF native libraries are >= 16 KB aligned.")
+          PY
+          else
+            echo "No APK present in APK_Release/; skipping checksum/ELF check."
+          fi
+
+      - name: Verify relative Markdown links in root docs
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          docs = [
+              pathlib.Path("README.md"),
+              pathlib.Path("CONTRIBUTING.md"),
+              pathlib.Path("SECURITY.md"),
+              pathlib.Path("CHANGELOG.md"),
+              pathlib.Path("CODE_OF_CONDUCT.md"),
+              pathlib.Path("APK_Release/README.md"),
+              pathlib.Path("docs/DISTRIBUTION_COMPATIBILITY.md"),
+              pathlib.Path("docs/DEPENDENCY_INVENTORY.md"),
+          ]
+          link_re = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)')
+          missing = []
+          for doc in docs:
+              if not doc.exists():
+                  continue
+              text = doc.read_text()
+              for target in link_re.findall(text):
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  resolved = (doc.parent / target).resolve()
+                  if not resolved.exists():
+                      missing.append(f"{doc} -> {target}")
+          if missing:
+              print("ERROR: Broken relative Markdown links:")
+              for m in missing:
+                  print("  -", m)
+              sys.exit(1)
+          print("OK: All relative Markdown links resolve.")
+          PY

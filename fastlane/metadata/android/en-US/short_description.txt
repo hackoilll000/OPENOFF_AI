@@ -1,0 +1,1 @@
+Offline Android AI runner for local GGUF, ONNX & TFLite models. Zero telemetry.
