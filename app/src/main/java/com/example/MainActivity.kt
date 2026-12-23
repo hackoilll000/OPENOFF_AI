@@ -837,7 +837,12 @@ private fun LocalVaultApp(
             }
         }
 
-        // Concise 3-step skippable onboarding (first launch or Replay from Monitor)
+        // Welcome Intro followed by 3-step skippable tutorial (first launch or Replay from Monitor)
+        if (forceReplayTutorial) {
+            androidx.activity.compose.BackHandler(enabled = true) {
+                forceReplayTutorial = false
+            }
+        }
         AnimatedVisibility(
             visible = !settings.onboardingDone || forceReplayTutorial,
             enter = if (perf.allowAnimations) fadeIn(tween(perf.transitionMs)) else androidx.compose.animation.EnterTransition.None,

@@ -41,4 +41,15 @@
     <string name="widget_action_ask">Ask AI</string>
     <string name="download_action_pause">Pause</string>
     <string name="download_action_cancel">Cancel</string>
+    <string name="intro_badge">WELCOME TO OPENOFF AI</string>
+    <string name="intro_welcome_title">Welcome to LocalVault</string>
+    <string name="intro_what_is_title">What Is This App?</string>
+    <string name="intro_what_is_body">LocalVault (OPENOFF AI) is an offline-first Android AI workspace and local model runner powered by llama.cpp, ONNX Runtime, and TensorFlow Lite—with zero cloud accounts, zero ads, and zero telemetry.</string>
+    <string name="intro_purpose_title">Our Purpose</string>
+    <string name="intro_purpose_body">Put private, fast, on-device AI in your pocket anywhere—even in Airplane Mode—while locking your chats, prompts, and keys inside Android Keystore AES-256-GCM encryption.</string>
+    <string name="intro_functions_title">Core App Functions</string>
+    <string name="intro_creator_title">Created By TRB Fire Ops</string>
+    <string name="intro_creator_body">Built by Ayush Mondal (TRB Fire Ops), a 14-year-old independent Android developer &amp; YouTuber, crafted on December 19, 2026.</string>
+    <string name="intro_start_tutorial">Start Tutorial</string>
+    <string name="tutorial_replay_label">Replay Welcome Intro &amp; Tutorial</string>
 </resources>

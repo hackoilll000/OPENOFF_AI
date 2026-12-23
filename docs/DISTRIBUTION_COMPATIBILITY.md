@@ -4,7 +4,7 @@
 **Package ID:** `com.aistudio.localvault.qzrmxk`  
 **Current Version:** `1.3.6` (`versionCode: 9`, from `version.properties`)  
 **Audit Date:** December 22, 2026  
-**Verified Local Artifact:** `APK_Release/LocalVault-v1.3.6.apk` (`26,164,919 bytes` / ~25 MB, `dist` variant, `arm64-v8a`)
+**Verified Local Artifact:** `APK_Release/LocalVault-v1.3.6.apk` (`26,178,687 bytes` / ~25 MB, `dist` variant, `arm64-v8a`)
 
 > This report evaluates only platforms whose current policies and technical requirements were verified directly. It does **not** fabricate store approvals, compatibility percentages, download counts, or unverified test results.
 
@@ -54,7 +54,7 @@
 - **Google dependency metadata disabled:** `dependenciesInfo { includeInApk = false; includeInBundle = true }` is already set in `app/build.gradle.kts` (line 219–222).
 - **Zero broad storage permissions:** Uses SAF (`OpenDocument`) and Android Photo Picker (`PickVisualMedia`).
 - **Fastlane metadata initialized:** `fastlane/metadata/android/en-US/{title.txt,short_description.txt,full_description.txt,changelogs/9.txt,images/icon.png}`.
-- **Under IzzyOnDroid 30 MB guideline:** `APK_Release/LocalVault-v1.3.6.apk` is **25 MB (`26,164,919` bytes)**.
+- **Under IzzyOnDroid 30 MB guideline:** `APK_Release/LocalVault-v1.3.6.apk` is **25 MB (`26,178,687` bytes)**.
 - **Auto Backup disabled & cleartext blocked:** `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, hardened `network_security_config.xml`.
 
 ### Exact Blockers Requiring Maintainer Action
@@ -172,6 +172,6 @@
 ### INFORMATIONAL
 15. **Zero Runtime Telemetry Verified** — `distRuntimeClasspath` contains 0 Firebase, GMS, Analytics, Crashlytics, or Ads dependencies.
 16. **16 KB Alignment Passed for Core LLM Runtime** — All 6 `librnllama*.so` variants and `libonnxruntime.so` are properly `0x4000` (16 KB) aligned.
-17. **APK Size Healthy for IzzyOnDroid** — `25 MB` (`26,164,919` bytes) is below IzzyOnDroid's ~30 MB guidance.
+17. **APK Size Healthy for IzzyOnDroid** — `25 MB` (`26,178,687` bytes) is below IzzyOnDroid's ~30 MB guidance.
 18. **`dependenciesInfo.includeInApk = false`** — Already configured properly for reproducible builds.
 19. **No Local `.git` / Remote Credentials** — Container cannot push directly to GitHub; push via AI Studio's GitHub sync button or local git clone.

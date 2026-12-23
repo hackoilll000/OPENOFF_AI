@@ -10,7 +10,9 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.hardware.RamBudgetCalculator
@@ -40,10 +42,12 @@ import com.example.core.update.UpdateInstallEvents
 import com.example.core.update.VerificationFailureKind
 import com.example.data.local.AppSettings
 import com.example.data.local.SettingsPreferences
+import com.example.domain.model.AppAppearanceConfig
 import com.example.domain.model.DeviceTier
 import com.example.domain.model.HardwareProfile
 import com.example.domain.model.ThermalLevel
 import com.example.ui.components.AppUpdateAvailableDialog
+import com.example.ui.components.InteractiveTutorialOverlay
 import com.example.ui.screens.SettingsMonitorScreen
 import com.example.ui.theme.LocalVaultTheme
 import kotlinx.coroutines.launch
@@ -490,5 +494,49 @@ class AppUpdateAndAboutTest {
         composeRule.onNodeWithTag("monitor_lazy_column").performScrollToNode(hasTestTag("about_developer_card"))
         composeRule.onNodeWithTag("youtube_subscribe_button").assertIsDisplayed()
         assertEquals(1, composeRule.onAllNodesWithTag("youtube_subscribe_button").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `InteractiveTutorialOverlay starts with Welcome Intro before launching 3-step tutorial`() {
+        var finishedCount = 0
+        composeRule.setContent {
+            LocalVaultTheme {
+                InteractiveTutorialOverlay(
+                    profile = sampleHardware(),
+                    appearance = AppAppearanceConfig(),
+                    onUpdateAppearance = {},
+                    onDownloadStarterModel = {},
+                    onFinish = { finishedCount++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Intro screen appears first with welcome message, purpose, functions, and creator
+        composeRule.onNodeWithTag("welcome_intro_card").assertExists()
+        composeRule.onNodeWithText("Welcome to LocalVault").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("What Is This App?").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Our Purpose").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Core App Functions").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Created By TRB Fire Ops").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("intro_youtube_btn").performScrollTo().assertIsDisplayed()
+
+        // Tapping Start Tutorial transitions into Tutorial Step 1 -> 2 -> 3 -> Finish
+        composeRule.onNodeWithTag("intro_start_tutorial_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tutorial_step_card").assertExists()
+        composeRule.onNodeWithText("TUTORIAL · STEP 1 OF 3").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tutorial_next_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("TUTORIAL · STEP 2 OF 3").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tutorial_next_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("TUTORIAL · STEP 3 OF 3").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tutorial_finish_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, finishedCount)
     }
 }

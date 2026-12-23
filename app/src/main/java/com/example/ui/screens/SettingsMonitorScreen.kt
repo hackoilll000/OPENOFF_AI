@@ -1075,7 +1075,7 @@ fun SettingsMonitorScreen(
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     GunmetalOutlinedButton(
-                        text = "Replay 3-Step Onboarding",
+                        text = stringResource(R.string.tutorial_replay_label),
                         onClick = onReplayTutorial,
                         modifier = Modifier.fillMaxWidth().testTag("replay_tutorial_btn"),
                     )

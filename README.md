@@ -56,15 +56,15 @@ Once you download or import a compatible model file, **inference runs entirely o
 | **Version** | `1.3.6` (`versionCode: 9`) |
 | **Build Variant** | `dist` (R8-minified, resource-shrunk) |
 | **ABI** | `arm64-v8a` |
-| **Size** | **~25 MB** (`26,164,919` bytes) |
+| **Size** | **~25 MB** (`26,178,687` bytes) |
 | **Min / Target SDK** | Android 8.0 (API 26) / API 37 |
-| **SHA-256 Checksum** | `759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6` |
+| **SHA-256 Checksum** | `df58b0042084cb83a8ce687a05751e65b05736c68f81bb67e1e2833deba660e5` |
 | **Checksums File** | [`APK_Release/SHA256SUMS.txt`](APK_Release/SHA256SUMS.txt) |
 | **APK Signature (v2)** | `CN=Android Debug, O=Android, C=US` (`958846f34641c028bb7f5558f9fa0e10b91d4756ff49b5912b3b79b8978ca980`) |
 
 ```bash
 sha256sum APK_Release/LocalVault-v1.3.6.apk
-# Expected: 759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6
+# Expected: df58b0042084cb83a8ce687a05751e65b05736c68f81bb67e1e2833deba660e5
 ```
 
 ---
@@ -82,7 +82,7 @@ sha256sum APK_Release/LocalVault-v1.3.6.apk
 - **Encrypted Local Storage:** Chats, drafts, system prompts, and optional gated Hugging Face tokens are encrypted at rest with **AES-256-GCM** via Android Keystore (`allowBackup="false"`, cleartext traffic disabled).
 - **Hardware-Aware Guardrails & Thermal Monitor:** Probes RAM, CPU cores, SIMD flags, and thermal status; applies safe `n_ctx` caps, `mmap`/zRAM budgeting with an optional user override, and a crash-loop watchdog.
 - **Adaptive Performance & Custom Styling:** Ships with 4 themes (`System`, `Light`, `Gunmetal`, `AMOLED`), 9 accent presets (`Signature`, `Obsidian Gold`, `Rose Quartz`, `Deep Emerald`, `Monochrome`, `Electric Slate`, `Nordic Ice`, `Amber Sand`, `Cyber Mint`), 3 message styles, 3 code block themes, and 4 graphics modes (`Auto`, `Smooth`, `Fast`, and zero-FX **`Optimize`** mode).
-- **Android Platform Polish & GitHub Self-Updater:** `core-splashscreen`, adaptive/round launcher icons, Home Screen widget, launcher shortcuts (`New Chat`, `Models`, `Quick Voice`), `ACTION_SEND` text share target, throttled streaming, off-main-thread Markdown rendering with syntax highlighting, local diagnostic logs, **GitHub Releases automatic & manual update manager** (HTTPS-only, SHA-256 & signing-certificate continuity check, anti-downgrade, Android `PackageInstaller`), and **TRB Fire Ops** YouTube About card.
+- **Android Platform Polish, Guided Intro & GitHub Self-Updater:** `core-splashscreen`, **Welcome Intro + 3-step Interactive Tutorial** (introducing what LocalVault is, its purpose, capabilities, and creator before starting the guided setup), Home Screen widget, launcher shortcuts, `ACTION_SEND` share target, off-main-thread Markdown rendering, local diagnostic logs, **GitHub Releases automatic & manual update manager** (HTTPS-only, SHA-256 & signing-certificate continuity check, anti-downgrade, Android `PackageInstaller`), and **TRB Fire Ops** YouTube About card.
 
 ### Conditional / Build-Time Native Backends (`liblocalvault_core.so`)
 - **`stable-diffusion.cpp` (Image / Video Generation) & `whisper.cpp` (Native GGUF/BIN STT):** Wired into `native-core/CMakeLists.txt` and enforced in GitHub Actions (`.github/workflows/build-android-release.yml`) with `-PenableNativeBuild=true -PstrictNativeBuild=true`.

@@ -36,8 +36,8 @@
   "artifact": {
     "variant": "dist",
     "path": "APK_Release/LocalVault-v1.3.6.apk",
-    "sizeBytes": 26164919,
-    "sha256": "759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6",
+    "sizeBytes": 26178687,
+    "sha256": "df58b0042084cb83a8ce687a05751e65b05736c68f81bb67e1e2833deba660e5",
     "checksumFile": "APK_Release/SHA256SUMS.txt",
     "signing": {
       "scheme": "APK Signature Scheme v2",

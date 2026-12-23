@@ -5,8 +5,8 @@ This folder stores the verified, R8-optimized `arm64-v8a` Android APK built loca
 ## Current Verified Build
 - **Version:** `v1.3.6` (`versionCode: 9`, synced from `version.properties`)
 - **APK File:** `LocalVault-v1.3.6.apk` (`dist` variant, R8-minified, resource-shrunk, `arm64-v8a`)
-- **Size:** ~25 MB (`26,164,919` bytes)
-- **Checksums:** `SHA256SUMS.txt` (`759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6`)
+- **Size:** ~25 MB (`26,178,687` bytes)
+- **Checksums:** `SHA256SUMS.txt` (`df58b0042084cb83a8ce687a05751e65b05736c68f81bb67e1e2833deba660e5`)
 - **Min / Target SDK:** Android 8.0 Oreo (API 26) / API 37
 - **Signing Certificate (v2):** `CN=Android Debug, O=Android, C=US` (`958846f34641c028bb7f5558f9fa0e10b91d4756ff49b5912b3b79b8978ca980`) — *local sideload build; switch to a dedicated production release keystore before public store submissions.*
 - **Bundled Native Runtimes:** `llama.cpp` (6 ARM64 SIMD `librnllama*.so`), ONNX Runtime `1.21.0`, TensorFlow Lite `2.16.1`, CameraX JNI libs. (`NATIVE_CORE_ENABLED=false` locally — `stable-diffusion.cpp` and `whisper.cpp` sources are not vendored in this container.)
