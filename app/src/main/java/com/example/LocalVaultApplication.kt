@@ -30,6 +30,9 @@ class LocalVaultApplication : Application() {
             File(filesDir, CRASH_LOG_FILE).takeIf { it.exists() }?.delete()
         }
 
+        // Schedule periodic GitHub Releases update checks honoring Android network & battery limits
+        com.example.core.update.AppUpdateScheduler.schedulePeriodicChecks(this)
+
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {

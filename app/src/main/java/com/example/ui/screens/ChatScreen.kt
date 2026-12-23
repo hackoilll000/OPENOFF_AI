@@ -110,6 +110,8 @@ import com.example.core.audio.SpeechCaptureState
 import com.example.core.engines.ModelSlotRouter
 import com.example.core.feedback.FeedbackController
 import com.example.core.performance.LocalUiPerformanceProfile
+import com.example.core.social.DeveloperChannelLauncher
+import com.example.ui.components.YouTubeLogoMark
 import com.example.domain.model.EngineResidencyState
 import com.example.domain.model.MessageStyle
 import com.example.domain.model.ModelSlot
@@ -1223,12 +1225,10 @@ private fun ChatBubble(
                         val ytSubscribeCd = stringResource(id = R.string.cd_youtube_subscribe)
                         Surface(
                             onClick = {
-                                runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ytSubscribeUrl)).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    bubbleContext.startActivity(intent)
-                                }
+                                DeveloperChannelLauncher.openYouTubeChannel(
+                                    context = bubbleContext,
+                                    channelUrl = ytSubscribeUrl,
+                                )
                             },
                             shape = RoundedCornerShape(999.dp),
                             color = com.example.ui.theme.YouTubeRed,
@@ -1238,16 +1238,17 @@ private fun ChatBubble(
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = ytSubscribeCd,
-                                    tint = com.example.ui.theme.YouTubeOnRed,
-                                    modifier = Modifier.size(16.dp),
+                                YouTubeLogoMark(
+                                    width = 18.dp,
+                                    height = 13.dp,
+                                    backgroundColor = androidx.compose.ui.graphics.Color.White,
+                                    playTint = com.example.ui.theme.YouTubeRed,
+                                    contentDescriptionText = ytSubscribeCd,
                                 )
                                 Text(
-                                    text = "Subscribe",
+                                    text = stringResource(id = R.string.youtube_subscribe_label),
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = com.example.ui.theme.YouTubeOnRed,
                                 )

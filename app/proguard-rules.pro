@@ -30,8 +30,9 @@
     public boolean onProgress(int, int, java.lang.String);
 }
 
-# Moshi JSON codegen & Hugging Face API DTOs
+# Moshi JSON codegen & Hugging Face / GitHub Release API DTOs
 -keep class com.example.data.hub.dto.** { *; }
+-keep class com.example.core.update.** { *; }
 -keepclassmembers class * {
     @com.squareup.moshi.Json <fields>;
 }

@@ -82,7 +82,7 @@ Copy-paste ready templates for announcing **LocalVault (`OPENOFF AI`)**. No exag
 **Title:** `LocalVault v1.3.6 — Distribution Compatibility, Optimize Mode & Metadata Upgrade`
 
 - **APK:** `APK_Release/LocalVault-v1.3.6.apk` (`25 MB`, `arm64-v8a`, `minSdk 26`, `targetSdk 37`)
-- **SHA-256:** `10afd15a3bb2d22b7322662a6d5571f0e1b127f0f05b211bb4dbb95293adcb92`
+- **SHA-256:** `759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6`
 - **Highlights:** Zero-FX `Optimize` mode, 3 new accent presets, high-contrast snackbar theme, Fastlane metadata, CycloneDX SBOM, and full Phase 15 compatibility audit (`docs/DISTRIBUTION_COMPATIBILITY.md`).
 - **Known Limitations:** `NATIVE_CORE_ENABLED=false` in the local prebuilt APK; local `dist` APK uses `debugConfig` signing until a dedicated release keystore is wired in CI.
 

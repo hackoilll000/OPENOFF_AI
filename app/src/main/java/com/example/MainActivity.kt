@@ -97,12 +97,16 @@ import com.example.core.feedback.FeedbackController
 import com.example.core.nativebridge.LlamaEngine
 import com.example.core.performance.LocalUiPerformanceProfile
 import com.example.core.performance.UiPerformanceProfile
+import com.example.core.update.AppUpdateWorker
 import com.example.domain.model.AppAppearanceConfig
+import com.example.ui.components.AppUpdateAvailableDialog
 import com.example.ui.components.CompanionPreflightDialog
 import com.example.ui.components.GuardrailBlockedDialog
 import com.example.ui.components.GunmetalButton
 import com.example.ui.components.GunmetalOutlinedButton
 import com.example.ui.components.InteractiveTutorialOverlay
+import com.example.ui.components.ReleaseNotesDialog
+import com.example.ui.components.UpdateHistoryDialog
 import com.example.ui.components.WatchdogRecoveryDialog
 import com.example.ui.components.WhatsNewSheet
 import com.example.ui.screens.ChatScreen
@@ -248,6 +252,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            AppUpdateWorker.ACTION_OPEN_APP_UPDATE -> {
+                pendingNavTab.value = LocalVaultTab.MONITOR
+                vm.openUpdateDialogIfAvailable()
+            }
         }
     }
 
@@ -372,7 +380,14 @@ private fun LocalVaultApp(
     val liveDetectorModelId by viewModel.liveDetectorModelId.collectAsStateWithLifecycle()
     val liveDetectorStatus by viewModel.liveDetectorStatus.collectAsStateWithLifecycle()
     val liveDetectorLoading by viewModel.liveDetectorLoading.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val requestedTab by pendingNavTab.collectAsStateWithLifecycle()
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.retryInstallerAfterPermissionGranted()
+    }
 
     var pendingAttachTarget by remember { mutableStateOf<Pair<CompanionPreflightReport, CompanionRequirement>?>(null) }
     val companionAttachLauncher = rememberLauncherForActivityResult(
@@ -393,6 +408,13 @@ private fun LocalVaultApp(
     var forceReplayTutorial by rememberSaveable { mutableStateOf(false) }
     var showWhatsNew by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Automatically check GitHub Releases when opening Settings (Monitor) tab
+    LaunchedEffect(currentTab) {
+        if (currentTab == LocalVaultTab.MONITOR) {
+            viewModel.onMonitorSettingsOpened()
+        }
+    }
 
     // Switch tab from launcher shortcuts, widget taps, or ACTION_SEND share intents
     LaunchedEffect(requestedTab) {
@@ -777,6 +799,14 @@ private fun LocalVaultApp(
                                 onToggleUseSystemDefaultTts = viewModel::setUseSystemDefaultTts,
                                 onToggleUseSystemDefaultStt = viewModel::setUseSystemDefaultStt,
                                 onOptimizeAppNow = viewModel::optimizeAppNow,
+                                appUpdateState = appUpdateState,
+                                onCheckForAppUpdates = {
+                                    viewModel.checkForAppUpdates(manual = true, openDialogIfAvailable = true)
+                                },
+                                onOpenUpdateDialog = viewModel::openUpdateDialogIfAvailable,
+                                onShowUpdateReleaseNotes = { viewModel.setShowReleaseNotesDialog(true) },
+                                onShowUpdateHistory = { viewModel.setShowUpdateHistorySheet(true) },
+                                onToggleAutoUpdate = viewModel::setAutoUpdateEnabled,
                             )
                             }
                         }
@@ -879,6 +909,42 @@ private fun LocalVaultApp(
                 companionAttachLauncher.launch(arrayOf("*/*"))
             },
             onDismiss = viewModel::dismissPreflightDialog,
+        )
+    }
+
+    val pendingUpdate = appUpdateState.availableUpdate
+    if (appUpdateState.showUpdateDialog && pendingUpdate != null) {
+        val (instName, instCode) = remember(pendingUpdate.tagName) {
+            viewModel.installedAppVersionInfo()
+        }
+        AppUpdateAvailableDialog(
+            update = pendingUpdate,
+            uiState = appUpdateState,
+            installedVersionName = instName,
+            installedVersionCode = instCode,
+            onUpdateNow = viewModel::startAppUpdateDownloadAndInstall,
+            onOpenUnknownSourcesSettings = {
+                runCatching {
+                    unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
+                }
+            },
+            onShowReleaseNotes = { viewModel.setShowReleaseNotesDialog(true) },
+            onLater = viewModel::dismissUpdateDialogForLater,
+        )
+    }
+
+    if (appUpdateState.showReleaseNotesDialog && pendingUpdate != null) {
+        ReleaseNotesDialog(
+            update = pendingUpdate,
+            onDismiss = { viewModel.setShowReleaseNotesDialog(false) },
+        )
+    }
+
+    if (appUpdateState.showHistorySheet) {
+        UpdateHistoryDialog(
+            history = appUpdateState.history,
+            onClearHistory = viewModel::clearAppUpdateHistory,
+            onDismiss = { viewModel.setShowUpdateHistorySheet(false) },
         )
     }
 }

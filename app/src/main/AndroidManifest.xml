@@ -17,6 +17,18 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Required by Android 8.0+ official PackageInstaller handoff for GitHub Releases self-updates -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Android 11+ (API 30+) package visibility for YouTube app vs browser fallback and PackageInstaller -->
+    <queries>
+        <package android:name="com.google.android.youtube" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
 
     <!-- Optional hardware features so low-end / tablet / emulator devices remain compatible -->
     <uses-feature
@@ -84,6 +96,20 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/localvault_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".core.update.AppUpdateInstallReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

@@ -34,6 +34,18 @@ import com.example.core.pipeline.PipelineUiState
 import com.example.core.security.KeystoreManager
 import com.example.core.security.VaultNetworkLock
 import com.example.core.thermal.ThermalMonitor
+import com.example.core.update.ApkUpdateInstaller
+import com.example.core.update.ApkVerificationResult
+import com.example.core.update.AppUpdateScheduler
+import com.example.core.update.AppUpdateUiState
+import com.example.core.update.GitHubUpdateManager
+import com.example.core.update.InstallHandoffResult
+import com.example.core.update.PackageInstallerEvent
+import com.example.core.update.UpdateCheckOutcome
+import com.example.core.update.UpdateDownloadOutcome
+import com.example.core.update.UpdateDownloadStage
+import com.example.core.update.UpdateHistoryOutcome
+import com.example.core.update.UpdateInstallEvents
 import com.example.core.watchdog.CrashLoopWatchdog
 import com.example.data.download.DownloadTaskState
 import com.example.data.download.ModelDownloadManager
@@ -168,6 +180,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val engineHub = MultiModalEngineHub(context)
     private val localModelManager = LocalModelManager(context, engineHub)
     private val pipelineManager = PipelineManager(engineHub)
+    private val updateManager = GitHubUpdateManager(context, prefs)
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private var appUpdateCheckJob: Job? = null
+    private var appUpdateDownloadJob: Job? = null
+    private var hasRunStartupUpdateCheck: Boolean = false
 
     val slotSnapshot: StateFlow<MultiModelSlotSnapshot> = engineHub.slotSnapshot
     val speechCaptureState: StateFlow<SpeechCaptureState> = localModelManager.captureState
@@ -516,11 +534,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        // Populate initial Hub listing only if not Vault-locked
+        // Populate initial Hub listing only if not Vault-locked, then check GitHub Releases for app updates
         viewModelScope.launch {
             delay(650L)
             if (!settings.value.vaultLocked) {
                 searchHub()
+            }
+            if (!hasRunStartupUpdateCheck) {
+                hasRunStartupUpdateCheck = true
+                if (!settings.value.vaultLocked && settings.value.autoUpdateEnabled) {
+                    checkForAppUpdates(manual = false, openDialogIfAvailable = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            val loadedHistory = updateManager.loadHistory()
+            val curSettings = settings.value
+            _appUpdateState.update {
+                it.copy(
+                    autoUpdateEnabled = curSettings.autoUpdateEnabled,
+                    lastCheckedAtMs = curSettings.lastUpdateCheckAtMs,
+                    history = loadedHistory,
+                )
+            }
+            settings.map { Triple(it.autoUpdateEnabled, it.lastUpdateCheckAtMs, it.updateHistoryJson) }
+                .distinctUntilChanged()
+                .collect { (autoEn, lastAt, histJson) ->
+                    _appUpdateState.update {
+                        it.copy(
+                            autoUpdateEnabled = autoEn,
+                            lastCheckedAtMs = lastAt,
+                            history = updateManager.parseHistory(histJson),
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch {
+            UpdateInstallEvents.events.collect { ev ->
+                when (ev) {
+                    is PackageInstallerEvent.PendingUserConfirmation -> {
+                        val u = _appUpdateState.value.availableUpdate
+                        updateManager.recordHistory(
+                            outcome = UpdateHistoryOutcome.INSTALL_HANDOFF,
+                            targetVersionName = u?.versionName,
+                            targetVersionCode = u?.remoteVersionCode?.toLong(),
+                            detail = "Android Package Installer confirmation shown.",
+                        )
+                        _appUpdateState.update {
+                            it.copy(
+                                stage = UpdateDownloadStage.READY_FOR_INSTALLER,
+                                statusMessage = "Confirm update in Android Package Installer.",
+                                errorMessage = null,
+                            )
+                        }
+                    }
+
+                    is PackageInstallerEvent.Succeeded -> {
+                        val u = _appUpdateState.value.availableUpdate
+                        updateManager.recordHistory(
+                            outcome = UpdateHistoryOutcome.INSTALL_COMPLETED,
+                            targetVersionName = u?.versionName,
+                            targetVersionCode = u?.remoteVersionCode?.toLong(),
+                            detail = "Package Installer completed update.",
+                        )
+                        _appUpdateState.update {
+                            it.copy(
+                                stage = UpdateDownloadStage.UP_TO_DATE,
+                                showUpdateDialog = false,
+                                stagedApkPath = null,
+                                statusMessage = "Update installed successfully.",
+                                errorMessage = null,
+                            )
+                        }
+                    }
+
+                    is PackageInstallerEvent.Cancelled -> {
+                        _appUpdateState.update {
+                            it.copy(
+                                stage = UpdateDownloadStage.UPDATE_AVAILABLE,
+                                statusMessage = ev.message,
+                                errorMessage = null,
+                            )
+                        }
+                    }
+
+                    is PackageInstallerEvent.Failed -> {
+                        updateManager.recordHistory(
+                            outcome = UpdateHistoryOutcome.VERIFICATION_FAILED,
+                            targetVersionName = _appUpdateState.value.availableUpdate?.versionName,
+                            targetVersionCode = _appUpdateState.value.availableUpdate?.remoteVersionCode?.toLong(),
+                            detail = ev.message,
+                        )
+                        _appUpdateState.update {
+                            it.copy(
+                                stage = UpdateDownloadStage.FAILED,
+                                statusMessage = ev.message,
+                                errorMessage = ev.message,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -2492,6 +2605,261 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> Result.failure(IllegalStateException("Detector engine is not resident in memory."))
         }
     }
+
+    fun installedAppVersionInfo(): Pair<String, Long> =
+        updateManager.installedVersionName() to updateManager.installedVersionCode()
+
+    fun onMonitorSettingsOpened() {
+        val state = _appUpdateState.value
+        val now = System.currentTimeMillis()
+        val recentlyChecked = state.lastCheckedAtMs > 0L && (now - state.lastCheckedAtMs) < 10 * 60 * 1000L
+        if (!state.isBusy && !settings.value.vaultLocked && !recentlyChecked) {
+            checkForAppUpdates(manual = false, openDialogIfAvailable = false)
+        }
+    }
+
+    fun checkForAppUpdates(
+        manual: Boolean,
+        openDialogIfAvailable: Boolean = true,
+    ) {
+        if (_appUpdateState.value.stage == UpdateDownloadStage.DOWNLOADING ||
+            _appUpdateState.value.stage == UpdateDownloadStage.VERIFYING
+        ) {
+            return
+        }
+        appUpdateCheckJob?.cancel()
+        appUpdateCheckJob = viewModelScope.launch {
+            _appUpdateState.update {
+                it.copy(
+                    stage = UpdateDownloadStage.CHECKING,
+                    statusMessage = "Checking GitHub Releases…",
+                    errorMessage = null,
+                )
+            }
+            when (val res = updateManager.checkForUpdate(manual = manual)) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    val u = res.update
+                    val dismissedCode = settings.value.dismissedUpdateVersionCode
+                    val remoteCode = u.remoteVersionCode ?: 0
+                    val shouldShowModal = when {
+                        manual -> true
+                        !openDialogIfAvailable -> false
+                        remoteCode > 0 && dismissedCode == remoteCode -> false
+                        else -> true
+                    }
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.UPDATE_AVAILABLE,
+                            availableUpdate = u,
+                            showUpdateDialog = shouldShowModal,
+                            statusMessage = "v${u.versionName} available on GitHub.",
+                            errorMessage = null,
+                            lastCheckedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                }
+
+                is UpdateCheckOutcome.UpToDate -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.UP_TO_DATE,
+                            availableUpdate = null,
+                            statusMessage = "Up to date (v${updateManager.installedVersionName()}).",
+                            errorMessage = null,
+                            lastCheckedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                    if (manual) {
+                        _toastMessage.value = "OPENOFF AI is up to date (v${updateManager.installedVersionName()})."
+                    }
+                }
+
+                is UpdateCheckOutcome.BlockedOffline -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.IDLE,
+                            statusMessage = res.reason,
+                            errorMessage = null,
+                        )
+                    }
+                    if (manual) _toastMessage.value = res.reason
+                }
+
+                is UpdateCheckOutcome.Failed -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.FAILED,
+                            statusMessage = if (manual) res.error else "Update check deferred (${res.error}).",
+                            errorMessage = if (manual) res.error else null,
+                        )
+                    }
+                    if (manual) _toastMessage.value = "Update check failed: ${res.error}"
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialogIfAvailable() {
+        if (_appUpdateState.value.availableUpdate != null) {
+            _appUpdateState.update { it.copy(showUpdateDialog = true) }
+        } else {
+            checkForAppUpdates(manual = true, openDialogIfAvailable = true)
+        }
+    }
+
+    fun dismissUpdateDialogForLater() {
+        val remoteCode = _appUpdateState.value.availableUpdate?.remoteVersionCode ?: 0
+        if (remoteCode > 0) {
+            viewModelScope.launch { prefs.setDismissedUpdateVersionCode(remoteCode) }
+        }
+        _appUpdateState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun setShowReleaseNotesDialog(show: Boolean) {
+        _appUpdateState.update { it.copy(showReleaseNotesDialog = show) }
+    }
+
+    fun setShowUpdateHistorySheet(show: Boolean) {
+        _appUpdateState.update { it.copy(showHistorySheet = show) }
+    }
+
+    fun clearAppUpdateHistory() {
+        viewModelScope.launch {
+            val empty = updateManager.clearHistory()
+            _appUpdateState.update { it.copy(history = empty) }
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAutoUpdateEnabled(enabled)
+            AppUpdateScheduler.schedulePeriodicChecks(context, enabled)
+            _appUpdateState.update { it.copy(autoUpdateEnabled = enabled) }
+        }
+    }
+
+    fun startAppUpdateDownloadAndInstall() {
+        val update = _appUpdateState.value.availableUpdate ?: return
+        if (_appUpdateState.value.isBusy) return
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = viewModelScope.launch {
+            _appUpdateState.update {
+                it.copy(
+                    stage = UpdateDownloadStage.DOWNLOADING,
+                    downloadedBytes = 0L,
+                    totalBytes = update.apkSizeBytes,
+                    statusMessage = "Downloading ${update.apkName}…",
+                    errorMessage = null,
+                )
+            }
+            when (
+                val outcome = updateManager.downloadAndVerifyUpdate(update) { done, total ->
+                    _appUpdateState.update { st ->
+                        val verifyingNow = total > 0L && done >= total
+                        st.copy(
+                            stage = if (verifyingNow) UpdateDownloadStage.VERIFYING else UpdateDownloadStage.DOWNLOADING,
+                            downloadedBytes = done,
+                            totalBytes = if (total > 0L) total else st.totalBytes,
+                            statusMessage = if (verifyingNow) {
+                                "Verifying APK signature, package ID & checksum…"
+                            } else {
+                                "Downloading ${update.apkName}…"
+                            },
+                        )
+                    }
+                }
+            ) {
+                is UpdateDownloadOutcome.VerifiedAndReady -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.INSTALLING,
+                            stagedApkPath = outcome.apkFile.absolutePath,
+                            statusMessage = "Verified. Opening Android Package Installer…",
+                            errorMessage = null,
+                        )
+                    }
+                    handoffToPackageInstaller(outcome.apkFile)
+                }
+
+                is UpdateDownloadOutcome.Failed -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            stage = UpdateDownloadStage.FAILED,
+                            statusMessage = outcome.error,
+                            errorMessage = outcome.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryInstallerAfterPermissionGranted() {
+        val stagedPath = _appUpdateState.value.stagedApkPath ?: return
+        val file = File(stagedPath)
+        if (!file.exists()) {
+            startAppUpdateDownloadAndInstall()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val recheck = com.example.core.update.ApkVerifier.verifyDownloadedApk(
+                context = context,
+                apkFile = file,
+                expectedSizeBytes = _appUpdateState.value.availableUpdate?.apkSizeBytes ?: 0L,
+                expectedSha256 = _appUpdateState.value.availableUpdate?.expectedSha256,
+            )
+            if (recheck is ApkVerificationResult.Valid) {
+                handoffToPackageInstaller(file)
+            } else if (recheck is ApkVerificationResult.Invalid) {
+                runCatching { file.delete() }
+                _appUpdateState.update {
+                    it.copy(
+                        stage = UpdateDownloadStage.FAILED,
+                        stagedApkPath = null,
+                        errorMessage = recheck.reason,
+                        statusMessage = recheck.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handoffToPackageInstaller(apkFile: File) {
+        when (val handoff = ApkUpdateInstaller.installVerifiedApk(context, apkFile)) {
+            is InstallHandoffResult.SubmittedToPackageInstaller -> {
+                _appUpdateState.update {
+                    it.copy(
+                        stage = UpdateDownloadStage.READY_FOR_INSTALLER,
+                        statusMessage = "Awaiting Android Package Installer approval…",
+                        errorMessage = null,
+                    )
+                }
+            }
+
+            is InstallHandoffResult.NeedsUnknownSourcesPermission -> {
+                _appUpdateState.update {
+                    it.copy(
+                        stage = UpdateDownloadStage.NEEDS_UNKNOWN_SOURCES_PERMISSION,
+                        statusMessage = "Allow \"Install unknown apps\" permission for LocalVault to install this verified update.",
+                        errorMessage = null,
+                    )
+                }
+            }
+
+            is InstallHandoffResult.Rejected -> {
+                _appUpdateState.update {
+                    it.copy(
+                        stage = UpdateDownloadStage.FAILED,
+                        statusMessage = handoff.reason,
+                        errorMessage = handoff.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    fun buildUnknownSourcesSettingsIntent(): android.content.Intent =
+        ApkUpdateInstaller.createManageUnknownSourcesIntent(context)
 
     private fun inferModality(repoId: String, fileName: String): String {
         return ModelMetadataParser.classifyByHint(fileName, "$repoId $fileName").category.badgeLabel

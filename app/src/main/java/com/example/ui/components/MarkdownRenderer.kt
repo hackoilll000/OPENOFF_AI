@@ -882,9 +882,9 @@ const val DEVELOPER_INFO_MARKDOWN = """### About LocalVault
 
 This app was built by **Ayush Mondal**, a **14-year-old** independent developer and YouTuber.
 
-- **Developer:** Ayush Mondal
+- **Developer:** TRB Fire Ops (Ayush Mondal)
 - **Age:** 14 years old
-- **YouTube Channel:** [**TRB FireOps — Subscribe**](https://www.youtube.com/@trbfireops?sub_confirmation=1)
+- **YouTube Channel:** [**TRB Fire Ops — Subscribe on YouTube**](https://youtube.com/@trbfireops?si=guiDun6X6PYZ9Ri8)
 - **Photo Clicked & App Built:** December 19, 2026
 - **Mission:** Run open-source GGUF AI models **100% offline** on Android with complete privacy, zero cloud tracking, and smooth mobile performance.
 

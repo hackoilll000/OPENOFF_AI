@@ -20,4 +20,14 @@
             <certificates src="system" />
         </trust-anchors>
     </domain-config>
+
+    <!-- Explicit HTTPS-only allow-domains for official OPENOFF_AI GitHub Releases self-updater -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.github.com</domain>
+        <domain includeSubdomains="false">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

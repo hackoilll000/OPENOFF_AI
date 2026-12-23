@@ -1,6 +1,6 @@
 # Dependency Inventory, License Audit & Native Binary Report
 
-Generated from `./gradlew :app:dependencies --configuration distRuntimeClasspath` and static inspection of `APK_Release/LocalVault-v1.3.6.apk` (`26,092,891 bytes`).  
+Generated from `./gradlew :app:dependencies --configuration distRuntimeClasspath` and static inspection of `APK_Release/LocalVault-v1.3.6.apk` (`26,164,919 bytes`).  
 Machine-readable SBOM: [`metadata/sbom-dependencies.cdx.json`](../metadata/sbom-dependencies.cdx.json) (CycloneDX 1.5).
 
 ---

@@ -4,7 +4,7 @@
 **Package ID:** `com.aistudio.localvault.qzrmxk`  
 **Current Version:** `1.3.6` (`versionCode: 9`, from `version.properties`)  
 **Audit Date:** December 22, 2026  
-**Verified Local Artifact:** `APK_Release/LocalVault-v1.3.6.apk` (`26,092,891 bytes` / ~25 MB, `dist` variant, `arm64-v8a`)
+**Verified Local Artifact:** `APK_Release/LocalVault-v1.3.6.apk` (`26,164,919 bytes` / ~25 MB, `dist` variant, `arm64-v8a`)
 
 > This report evaluates only platforms whose current policies and technical requirements were verified directly. It does **not** fabricate store approvals, compatibility percentages, download counts, or unverified test results.
 
@@ -54,7 +54,7 @@
 - **Google dependency metadata disabled:** `dependenciesInfo { includeInApk = false; includeInBundle = true }` is already set in `app/build.gradle.kts` (line 219–222).
 - **Zero broad storage permissions:** Uses SAF (`OpenDocument`) and Android Photo Picker (`PickVisualMedia`).
 - **Fastlane metadata initialized:** `fastlane/metadata/android/en-US/{title.txt,short_description.txt,full_description.txt,changelogs/9.txt,images/icon.png}`.
-- **Under IzzyOnDroid 30 MB guideline:** `APK_Release/LocalVault-v1.3.6.apk` is **25 MB (`26,092,891` bytes)**.
+- **Under IzzyOnDroid 30 MB guideline:** `APK_Release/LocalVault-v1.3.6.apk` is **25 MB (`26,164,919` bytes)**.
 - **Auto Backup disabled & cleartext blocked:** `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, hardened `network_security_config.xml`.
 
 ### Exact Blockers Requiring Maintainer Action
@@ -84,10 +84,11 @@
   - `INTERNET`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`: Optional Hugging Face Hub search & resumable downloads only.
   - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`: Resumable model download service (`ModelDownloadService`, `exported="false"`).
   - `POST_NOTIFICATIONS`, `RECORD_AUDIO`, `CAMERA`: Optional runtime permissions requested on user action.
+  - `REQUEST_INSTALL_PACKAGES`: Used strictly by the verified GitHub Releases self-updater (`ApkUpdateInstaller`) after SHA-256, package ID, anti-downgrade, and signing-certificate verification.
   - `RECEIVE_BOOT_COMPLETED`: Merged transitively by `androidx.work:work-runtime-ktx` for WorkManager rescheduling.
   - `com.aistudio.localvault.qzrmxk.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`: Standard AndroidX internal receiver permission.
 - **Implied Hardware Feature Caveat:** Declaring `CAMERA` without `<uses-feature android:name="android.hardware.camera" android:required="false" />` causes `aapt2` to emit an implied `android.hardware.camera` feature (even though `android.hardware.camera.any` is already marked `required="false"`).
-- **Network Security:** `VaultNetworkLock` enforces global hard-block when toggled ON, HTTPS-only, strict host allowlist (`huggingface.co`, `hf.co`, `*.cloudfront.net`, `*.amazonaws.com`, `*.r2.cloudflarestorage.com`, `storage.googleapis.com`), and strips `Authorization` headers before CDN redirects.
+- **Network Security:** `VaultNetworkLock` enforces global hard-block when toggled ON, HTTPS-only, strict host allowlists (`huggingface.co`, `hf.co`, `*.cloudfront.net`, `*.amazonaws.com`, `*.r2.cloudflarestorage.com`, `storage.googleapis.com` for Hub; `api.github.com`, `github.com`, `*.githubusercontent.com` for Release updates), and strips `Authorization` headers before CDN redirects.
 - **Storage Security:** `KeystoreManager` uses Android Keystore AES-256-GCM (`localvault_aes256_master`) for encrypted local chats/drafts/prompts/tokens. `allowBackup="false"`, `backup_rules.xml`, and `data_extraction_rules.xml` exclude all app storage domains.
 - **Secrets Check:** `.env` and `debug.keystore` are in `.gitignore`. **Note:** `debug.keystore.base64` exists in the repo root (standard AI Studio template file for debug signing; **do not** store production release keystores inside git).
 
@@ -171,6 +172,6 @@
 ### INFORMATIONAL
 15. **Zero Runtime Telemetry Verified** — `distRuntimeClasspath` contains 0 Firebase, GMS, Analytics, Crashlytics, or Ads dependencies.
 16. **16 KB Alignment Passed for Core LLM Runtime** — All 6 `librnllama*.so` variants and `libonnxruntime.so` are properly `0x4000` (16 KB) aligned.
-17. **APK Size Healthy for IzzyOnDroid** — `25 MB` (`26,092,891` bytes) is below IzzyOnDroid's ~30 MB guidance.
+17. **APK Size Healthy for IzzyOnDroid** — `25 MB` (`26,164,919` bytes) is below IzzyOnDroid's ~30 MB guidance.
 18. **`dependenciesInfo.includeInApk = false`** — Already configured properly for reproducible builds.
 19. **No Local `.git` / Remote Credentials** — Container cannot push directly to GitHub; push via AI Studio's GitHub sync button or local git clone.

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.security.KeystoreManager
@@ -51,6 +52,12 @@ data class AppSettings(
     val useSystemDefaultTts: Boolean = false,
     val useSystemDefaultStt: Boolean = false,
     val encryptedHfToken: String = "",
+    val autoUpdateEnabled: Boolean = true,
+    val lastUpdateCheckAtMs: Long = 0L,
+    val notifiedUpdateVersionCode: Int = 0,
+    val notifiedUpdateTag: String = "",
+    val dismissedUpdateVersionCode: Int = 0,
+    val updateHistoryJson: String = "[]",
     val inferenceConfig: InferenceConfig = InferenceConfig(),
 ) {
     val hfTokenPlain: String
@@ -104,6 +111,12 @@ class SettingsPreferences(private val context: Context) {
         val LOW_RAM_AUTO_FALLBACK = booleanPreferencesKey("low_ram_auto_fallback")
         val USE_SYSTEM_DEFAULT_TTS = booleanPreferencesKey("use_system_default_tts")
         val USE_SYSTEM_DEFAULT_STT = booleanPreferencesKey("use_system_default_stt")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
+        val NOTIFIED_UPDATE_VERSION_CODE = intPreferencesKey("notified_update_version_code")
+        val NOTIFIED_UPDATE_TAG = stringPreferencesKey("notified_update_tag")
+        val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
+        val UPDATE_HISTORY_JSON = stringPreferencesKey("update_history_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.localVaultPrefs.data
@@ -184,6 +197,12 @@ class SettingsPreferences(private val context: Context) {
                 useSystemDefaultTts = p[Keys.USE_SYSTEM_DEFAULT_TTS] ?: false,
                 useSystemDefaultStt = p[Keys.USE_SYSTEM_DEFAULT_STT] ?: false,
                 encryptedHfToken = p[Keys.HF_TOKEN] ?: "",
+                autoUpdateEnabled = p[Keys.AUTO_UPDATE_ENABLED] ?: true,
+                lastUpdateCheckAtMs = p[Keys.LAST_UPDATE_CHECK_AT_MS] ?: 0L,
+                notifiedUpdateVersionCode = p[Keys.NOTIFIED_UPDATE_VERSION_CODE] ?: 0,
+                notifiedUpdateTag = p[Keys.NOTIFIED_UPDATE_TAG] ?: "",
+                dismissedUpdateVersionCode = p[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0,
+                updateHistoryJson = p[Keys.UPDATE_HISTORY_JSON] ?: "[]",
                 inferenceConfig = InferenceConfig(
                     temperature = p[Keys.TEMPERATURE] ?: 0.7f,
                     topP = p[Keys.TOP_P] ?: 0.9f,
@@ -320,6 +339,29 @@ class SettingsPreferences(private val context: Context) {
             if (plainToken.isBlank()) it.remove(Keys.HF_TOKEN)
             else it[Keys.HF_TOKEN] = KeystoreManager.encrypt(plainToken.trim())
         }
+    }
+
+    suspend fun setAutoUpdateEnabled(enabled: Boolean) {
+        context.localVaultPrefs.edit { it[Keys.AUTO_UPDATE_ENABLED] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckAtMs(timestampMs: Long) {
+        context.localVaultPrefs.edit { it[Keys.LAST_UPDATE_CHECK_AT_MS] = timestampMs }
+    }
+
+    suspend fun markUpdateNotified(versionCode: Int, tag: String) {
+        context.localVaultPrefs.edit {
+            it[Keys.NOTIFIED_UPDATE_VERSION_CODE] = versionCode
+            it[Keys.NOTIFIED_UPDATE_TAG] = tag
+        }
+    }
+
+    suspend fun setDismissedUpdateVersionCode(versionCode: Int) {
+        context.localVaultPrefs.edit { it[Keys.DISMISSED_UPDATE_VERSION_CODE] = versionCode }
+    }
+
+    suspend fun saveUpdateHistoryJson(json: String) {
+        context.localVaultPrefs.edit { it[Keys.UPDATE_HISTORY_JSON] = json }
     }
 
     suspend fun updateInferenceConfig(cfg: InferenceConfig) {

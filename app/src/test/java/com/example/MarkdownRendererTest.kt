@@ -117,7 +117,7 @@ class MarkdownRendererTest {
         assertFalse(isDeveloperInfoCommand("Explain quantum computing"))
         assertTrue(DEVELOPER_INFO_MARKDOWN.contains("Ayush Mondal"))
         assertTrue(DEVELOPER_INFO_MARKDOWN.contains("14"))
-        assertTrue(DEVELOPER_INFO_MARKDOWN.contains("TRB FireOps"))
+        assertTrue(DEVELOPER_INFO_MARKDOWN.contains("TRB Fire Ops"))
         assertTrue(DEVELOPER_INFO_MARKDOWN.contains("December 19, 2026"))
     }
 }

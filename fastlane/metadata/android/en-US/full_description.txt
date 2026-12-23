@@ -14,10 +14,12 @@ Key Features:
 - Adaptive UI & Customization: Gunmetal Cream (default dark), Light, System, and AMOLED themes, 9 accent presets (Signature, Obsidian Gold, Rose Quartz, Deep Emerald, Monochrome, Electric Slate, Nordic Ice, Amber Sand, Cyber Mint), and 4 graphics modes (Auto, Smooth, Fast, Optimize).
 - Android Polish: Splash screen, launcher shortcuts, Home Screen widget, ACTION_SEND share target, off-main-thread Markdown rendering with syntax highlighting, and local diagnostic logs.
 
+- Official GitHub Updater: Built-in GitHub Releases update checker with SHA-256 checksum, package ID, signing certificate continuity, and anti-downgrade verification via Android PackageInstaller.
+
 Important Notes:
 - No AI model weights are bundled in the APK. Users download or import models separately and are responsible for model licenses.
 - No Firebase, analytics, crash-reporting, or ad SDKs are included in runtime dependencies.
 - Local pre-built APKs do not include liblocalvault_core.so (stable-diffusion.cpp / whisper.cpp); full native diffusion and Whisper C++ builds require vendoring those sources with Android NDK r27 and CMake 3.22.1.
 
-Creator YouTube (TRB FireOps): https://www.youtube.com/@trbfireops?sub_confirmation=1
+Creator YouTube (TRB Fire Ops): https://youtube.com/@trbfireops?si=guiDun6X6PYZ9Ri8
 

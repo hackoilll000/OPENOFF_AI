@@ -36,8 +36,8 @@
   "artifact": {
     "variant": "dist",
     "path": "APK_Release/LocalVault-v1.3.6.apk",
-    "sizeBytes": 26092891,
-    "sha256": "10afd15a3bb2d22b7322662a6d5571f0e1b127f0f05b211bb4dbb95293adcb92",
+    "sizeBytes": 26164919,
+    "sha256": "759e6795d5221d9139c126997440c105c8a08a0bcc0b2d9014f1204beacd34c6",
     "checksumFile": "APK_Release/SHA256SUMS.txt",
     "signing": {
       "scheme": "APK Signature Scheme v2",
@@ -56,12 +56,12 @@
     "autoBackupEnabled": false,
     "cleartextTrafficAllowed": false,
     "broadStoragePermissions": false,
-    "optionalNetworkDomainAllowlist": ["huggingface.co", "hf.co", "cloudfront.net", "amazonaws.com", "r2.cloudflarestorage.com", "storage.googleapis.com"]
+    "optionalNetworkDomainAllowlist": ["huggingface.co", "hf.co", "cloudfront.net", "amazonaws.com", "r2.cloudflarestorage.com", "storage.googleapis.com", "api.github.com", "github.com", "githubusercontent.com"]
   },
   "maintainer": {
     "name": "Ayush Mondal",
-    "channel": "TRB FireOps",
-    "youtubeUrl": "https://www.youtube.com/@trbfireops?sub_confirmation=1",
+    "channel": "TRB Fire Ops",
+    "youtubeUrl": "https://youtube.com/@trbfireops?si=guiDun6X6PYZ9Ri8",
     "createdDate": "2026-12-19"
   }
 }

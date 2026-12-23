@@ -22,13 +22,13 @@
     <string name="cd_refresh_hw">Refresh hardware telemetry</string>
     <string name="developer_name">Ayush Mondal</string>
     <string name="developer_age">14 years old</string>
-    <string name="developer_youtube">TRB FireOps</string>
-    <string name="developer_youtube_url">https://www.youtube.com/@trbfireops?sub_confirmation=1</string>
-    <string name="youtube_subscribe_label">Subscribe on YouTube</string>
-    <string name="cd_youtube_subscribe">Open TRB FireOps on YouTube to subscribe</string>
+    <string name="developer_youtube">TRB Fire Ops</string>
+    <string name="developer_youtube_url">https://youtube.com/@trbfireops?si=guiDun6X6PYZ9Ri8</string>
+    <string name="youtube_subscribe_label">SUBSCRIBE</string>
+    <string name="cd_youtube_subscribe">Open TRB Fire Ops on YouTube to subscribe</string>
     <string name="developer_date">December 19, 2026</string>
-    <string name="developer_credit_title">About LocalVault</string>
-    <string name="developer_credit_body">Built by Ayush Mondal, a 14-year-old independent developer and YouTuber (TRB FireOps). This photo was clicked and the app was made on December 19, 2026.</string>
+    <string name="developer_credit_title">About · TRB Fire Ops</string>
+    <string name="developer_credit_body">Developed by TRB Fire Ops (Ayush Mondal, independent developer &amp; YouTuber). Built for 100% private offline AI on Android.</string>
     <string name="cd_developer_photo">Photo of developer Ayush Mondal</string>
     <string name="shortcut_new_chat_short">New Chat</string>
     <string name="shortcut_new_chat_long">Start a new offline chat</string>

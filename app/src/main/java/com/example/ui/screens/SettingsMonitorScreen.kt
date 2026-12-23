@@ -21,16 +21,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import android.content.Intent
-import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SettingsBrightness
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,7 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,11 +66,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
-import com.example.ui.theme.YouTubeOnRed
-import com.example.ui.theme.YouTubeRed
-import android.os.Build
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import com.example.core.audio.UiSoundEngine
 import com.example.core.feedback.FeedbackController
 import com.example.core.hardware.MmapTelemetryStatus
@@ -76,6 +73,11 @@ import com.example.core.hardware.RamBudgetCalculator
 import com.example.core.nativebridge.LlamaMetrics
 import com.example.core.nativebridge.NativeCapabilities
 import com.example.core.performance.LocalUiPerformanceProfile
+import com.example.core.social.DeveloperChannelLauncher
+import com.example.core.social.YouTubeLaunchResult
+import com.example.core.update.AppUpdateUiState
+import com.example.core.update.GitHubUpdateManager
+import com.example.core.update.UpdateDownloadStage
 import com.example.data.local.AppSettings
 import com.example.data.local.InstalledModelEntity
 import com.example.domain.model.AccentPreset
@@ -98,7 +100,13 @@ import com.example.ui.components.GunmetalOutlinedButton
 import com.example.ui.components.MemoryPolicyAndGuardrailCard
 import com.example.ui.components.MultiModelSlotsCard
 import com.example.ui.components.VaultTopBar
+import com.example.ui.components.YouTubeLogoMark
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VaultTheme
+import com.example.ui.theme.YouTubeOnRed
+import com.example.ui.theme.YouTubeRed
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -135,6 +143,12 @@ fun SettingsMonitorScreen(
     onToggleUseSystemDefaultTts: (Boolean) -> Unit = {},
     onToggleUseSystemDefaultStt: (Boolean) -> Unit = {},
     onOptimizeAppNow: () -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForAppUpdates: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    onShowUpdateReleaseNotes: () -> Unit = {},
+    onShowUpdateHistory: () -> Unit = {},
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1107,9 +1121,176 @@ fun SettingsMonitorScreen(
                 }
             }
 
-            // About & Developer Credit
-            item {
-                CreamCard {
+            // App Updates (Official GitHub Releases)
+            item(key = "app_updates_card") {
+                CreamCard(modifier = Modifier.testTag("app_update_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SystemUpdate,
+                                contentDescription = null,
+                                tint = colors.inkPrimary,
+                            )
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.inkPrimary,
+                            )
+                        }
+                        val (pillFg, pillBg, pillText) = when (appUpdateState.stage) {
+                            UpdateDownloadStage.UPDATE_AVAILABLE,
+                            UpdateDownloadStage.READY_FOR_INSTALLER -> Triple(colors.optimalFg, colors.optimalBg, "Update Ready")
+                            UpdateDownloadStage.UP_TO_DATE -> Triple(colors.optimalFg, colors.optimalBg, "Up to Date")
+                            UpdateDownloadStage.CHECKING,
+                            UpdateDownloadStage.DOWNLOADING,
+                            UpdateDownloadStage.VERIFYING,
+                            UpdateDownloadStage.INSTALLING -> Triple(colors.inkPrimary, colors.sandSurface, "Working…")
+                            UpdateDownloadStage.NEEDS_UNKNOWN_SOURCES_PERMISSION -> Triple(colors.riskFg, colors.riskBg, "Permission Needed")
+                            UpdateDownloadStage.FAILED -> Triple(colors.blockedFg, colors.blockedBg, "Attention")
+                            UpdateDownloadStage.IDLE -> Triple(colors.inkPrimary, colors.sandSurface, "GitHub")
+                        }
+                        Surface(shape = RoundedCornerShape(999.dp), color = pillBg) {
+                            Text(
+                                text = pillText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = pillFg,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Installed: v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) · ${GitHubUpdateManager.GITHUB_OWNER}/${GitHubUpdateManager.GITHUB_REPO}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = colors.mutedCaption,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = appUpdateState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.slateSecondary,
+                    )
+                    if (appUpdateState.lastCheckedAtMs > 0L) {
+                        val lastCheckedText = remember(appUpdateState.lastCheckedAtMs) {
+                            SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(appUpdateState.lastCheckedAtMs))
+                        }
+                        Text(
+                            text = "Last checked: $lastCheckedText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedCaption,
+                        )
+                    }
+                    if (appUpdateState.stage == UpdateDownloadStage.DOWNLOADING && appUpdateState.totalBytes > 0L) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { appUpdateState.downloadProgress },
+                            color = colors.actionBg,
+                            trackColor = colors.sandSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GunmetalButton(
+                            text = if (appUpdateState.stage == UpdateDownloadStage.CHECKING) "Checking…" else "Check for Updates",
+                            enabled = !appUpdateState.isBusy,
+                            onClick = onCheckForAppUpdates,
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .testTag("check_updates_btn"),
+                        )
+                        GunmetalOutlinedButton(
+                            text = "History (${appUpdateState.history.size})",
+                            onClick = onShowUpdateHistory,
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .testTag("update_history_btn"),
+                        )
+                    }
+                    val avail = appUpdateState.availableUpdate
+                    if (avail != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.sandSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${avail.title} (${RamBudgetCalculator.formatBytes(avail.apkSizeBytes)})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.inkPrimary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    GunmetalButton(
+                                        text = "Update Now",
+                                        enabled = !appUpdateState.isBusy,
+                                        onClick = onOpenUpdateDialog,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("card_update_now_btn"),
+                                    )
+                                    GunmetalOutlinedButton(
+                                        text = "Release Notes",
+                                        onClick = onShowUpdateReleaseNotes,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-Check GitHub Releases",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.inkPrimary,
+                            )
+                            Text(
+                                text = "Checks on startup & periodically via WorkManager when network is enabled.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.slateSecondary,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appUpdateState.autoUpdateEnabled,
+                            onCheckedChange = onToggleAutoUpdate,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.actionFg,
+                                checkedTrackColor = colors.actionBg,
+                                uncheckedTrackColor = colors.sandSurface,
+                            ),
+                            modifier = Modifier.testTag("auto_update_switch"),
+                        )
+                    }
+                }
+            }
+
+            // About · TRB Fire Ops Developer Section
+            item(key = "about_developer_card") {
+                CreamCard(modifier = Modifier.testTag("about_developer_card")) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1155,37 +1336,33 @@ fun SettingsMonitorScreen(
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Text(
-                                    text = stringResource(id = R.string.developer_name),
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = stringResource(id = R.string.developer_youtube),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = colors.inkPrimary,
                                 )
                                 Text(
-                                    text = "Developer & YouTuber · ${stringResource(id = R.string.developer_age)}",
+                                    text = "${stringResource(id = R.string.developer_name)} · ${stringResource(id = R.string.developer_age)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.slateSecondary,
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = colors.actionBg,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PlayCircleOutline,
-                                            contentDescription = null,
-                                            tint = colors.actionFg,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = "YouTube: ${stringResource(id = R.string.developer_youtube)}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.actionFg,
-                                        )
-                                    }
+                                    YouTubeLogoMark(
+                                        width = 24.dp,
+                                        height = 17.dp,
+                                        contentDescriptionText = "YouTube",
+                                    )
+                                    Text(
+                                        text = "@trbfireops · Official Channel",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.inkPrimary,
+                                    )
                                 }
                             }
                         }
@@ -1201,11 +1378,16 @@ fun SettingsMonitorScreen(
                     val ytSubscribeCd = stringResource(id = R.string.cd_youtube_subscribe)
                     Button(
                         onClick = {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ytSubscribeUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
+                            val launchOutcome = DeveloperChannelLauncher.openYouTubeChannel(
+                                context = context,
+                                channelUrl = ytSubscribeUrl,
+                            )
+                            if (launchOutcome is YouTubeLaunchResult.Failed) {
+                                Toast.makeText(
+                                    context,
+                                    "No YouTube app or browser found to open $ytSubscribeUrl",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -1219,19 +1401,26 @@ fun SettingsMonitorScreen(
                             .height(48.dp)
                             .testTag("youtube_subscribe_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = ytSubscribeCd,
-                            tint = YouTubeOnRed,
-                            modifier = Modifier.size(20.dp),
+                        YouTubeLogoMark(
+                            width = 24.dp,
+                            height = 17.dp,
+                            backgroundColor = Color.White,
+                            playTint = YouTubeRed,
+                            contentDescriptionText = ytSubscribeCd,
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = stringResource(id = R.string.youtube_subscribe_label),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = YouTubeOnRed,
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Opens TRB Fire Ops in the YouTube app (or your browser) so you can subscribe.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedCaption,
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1249,7 +1438,7 @@ fun SettingsMonitorScreen(
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = "Photo & App Built: ${stringResource(id = R.string.developer_date)}",
+                                text = "Built: ${stringResource(id = R.string.developer_date)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.mutedCaption,
                             )

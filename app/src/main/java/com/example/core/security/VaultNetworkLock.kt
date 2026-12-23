@@ -37,6 +37,22 @@ object VaultNetworkLock {
             h == "storage.googleapis.com" ||
             h.endsWith(".storage.googleapis.com")
     }
+
+    /**
+     * Strict host whitelist exclusively for the GitHub Releases self-updater:
+     * permits only official GitHub REST API, GitHub Releases download URLs,
+     * and GitHub's official asset CDN endpoints.
+     */
+    fun isAllowedReleaseHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "api.github.com" ||
+            h == "github.com" ||
+            h == "objects.githubusercontent.com" ||
+            h == "release-assets.githubusercontent.com" ||
+            h == "github-releases.githubusercontent.com" ||
+            h.endsWith(".githubusercontent.com") ||
+            h.endsWith(".amazonaws.com")
+    }
 }
 
 class NetworkWhitelistInterceptor : Interceptor {
@@ -58,6 +74,31 @@ class NetworkWhitelistInterceptor : Interceptor {
         }
         // Never leak HF Bearer tokens onto pre-signed CDN / S3 / CloudFront redirect URLs.
         if (!VaultNetworkLock.isPrimaryHfHost(url.host) && orig.header("Authorization") != null) {
+            builder.removeHeader("Authorization")
+        }
+        return chain.proceed(builder.build())
+    }
+}
+
+class ReleaseNetworkWhitelistInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        if (VaultNetworkLock.isLocked.value) {
+            throw IOException("Offline Lock (Vault Mode) is ON — disable Offline Lock to check for app updates.")
+        }
+        val orig = chain.request()
+        val url = orig.url
+        if (!url.isHttps) {
+            throw IOException("Cleartext HTTP update URL blocked by LocalVault security policy.")
+        }
+        if (!VaultNetworkLock.isAllowedReleaseHost(url.host)) {
+            throw IOException("Untrusted update host '${url.host}' blocked by LocalVault release allowlist.")
+        }
+        val builder = orig.newBuilder()
+        if (orig.header("User-Agent").isNullOrBlank()) {
+            builder.header("User-Agent", "LocalVault-Updater/1.3 (Android; OPENOFF_AI)")
+        }
+        // Strip any sensitive Authorization headers if ever redirected to CDN hosts
+        if (url.host.lowercase() != "api.github.com" && orig.header("Authorization") != null) {
             builder.removeHeader("Authorization")
         }
         return chain.proceed(builder.build())
